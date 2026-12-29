@@ -88,6 +88,7 @@ fun DaPayloadScreen(
     targetConfig: TargetConfig?,
     authFile: PickedFile?,
     certFile: PickedFile?,
+    preloaderFile: PickedFile?,
     bromPayloadFile: PickedFile?,
     bromPayloadAddrHex: String,
     xflashMap: XFlashCommandMap,
@@ -95,7 +96,11 @@ fun DaPayloadScreen(
     onPickDa: () -> Unit,
     onPickAuth: () -> Unit,
     onPickCert: () -> Unit,
+    onPickPreloader: () -> Unit,
     onPickPayload: () -> Unit,
+    onClearDa: () -> Unit,
+    onClearAuth: () -> Unit,
+    onClearPreloader: () -> Unit,
     onSelectDaEntry: (Int) -> Unit,
     onUpdateDaParams: ((DaManualParams) -> DaManualParams) -> Unit,
     onUpdatePayloadAddr: (String) -> Unit,
@@ -189,59 +194,24 @@ fun DaPayloadScreen(
             }
         }
 
-        // Download Agent (DA) Card
+        // Download Agent (DA) Card — Compact single-row selector + Clear
         item {
             TelemetryCard(
                 title = "Download Agent (DA)",
                 borderColor = if (selectedSegment == 0) sem.blue.copy(alpha = 0.75f) else sem.cardBorder
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Description,
-                        contentDescription = null,
-                        tint = if (daInspection != null) sem.blue else sem.mutedText,
-                        modifier = Modifier.size(30.dp)
-                    )
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = daInspection?.fileName ?: "No DA file loaded",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = if (daInspection != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = daInspection?.let {
-                                "${it.format.label} • ${formatByteSize(it.fileSize)}"
-                            } ?: "Pick a real .bin DA via SAF",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = onPickDa,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, sem.cardBorder),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = sem.slateButton,
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        modifier = Modifier.testTag("pick_da_button")
-                    ) {
-                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Select File", maxLines = 1)
-                    }
-                }
+                CompactSafFileRow(
+                    title = daInspection?.fileName ?: "No DA file selected",
+                    subtitle = daInspection?.let {
+                        "${it.format.label} • ${formatByteSize(it.fileSize)}"
+                    } ?: "Select a real .bin DA via SAF (detects V5/V6 magic)",
+                    hasFile = daInspection != null,
+                    pickLabel = if (daInspection != null) "Change" else "Select",
+                    pickTag = "pick_da_button",
+                    clearTag = "clear_da_button",
+                    onPick = onPickDa,
+                    onClear = onClearDa
+                )
 
                 daInspection?.warning?.let { warn ->
                     Spacer(modifier = Modifier.height(8.dp))
@@ -307,64 +277,74 @@ fun DaPayloadScreen(
             }
         }
 
-        // Authentication File (.auth) Card
+        // Optional AUTH & Preloader Compact Single-Row SAF Selectors
         item {
             TelemetryCard(
-                title = "Authentication File (.auth)",
+                title = "Optional AUTH & Preloader",
                 borderColor = if (selectedSegment == 1) sem.blue.copy(alpha = 0.75f) else sem.cardBorder
             ) {
-                Text(
-                    text = "Required for DAA/SLA devices",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(onClick = onPickAuth)
-                        .testTag("pick_auth_button"),
-                    shape = RoundedCornerShape(10.dp),
-                    color = sem.consoleBg,
-                    border = BorderStroke(1.dp, sem.cardBorder)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = authFile?.let { "${it.name} (${formatByteSize(it.size)})" }
-                                ?: "No .auth loaded (Optional / Vendor DA)",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (authFile != null) sem.okTeal else MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = "Optional AUTH File (.auth/.bin)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "For DAA/SLA; OEM Preloader challenges require server signing",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Icon(
-                            imageVector = Icons.Rounded.ExpandMore,
-                            contentDescription = "Select .auth file",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp)
+                        CompactSafFileRow(
+                            title = authFile?.name ?: "Not selected • Optional",
+                            subtitle = authFile?.let { formatByteSize(it.size) } ?: "Tap to select .auth / .bin",
+                            hasFile = authFile != null,
+                            pickLabel = if (authFile != null) "Change" else "Select",
+                            pickTag = "pick_auth_button",
+                            clearTag = "clear_auth_button",
+                            onPick = onPickAuth,
+                            onClear = onClearAuth
                         )
+                        if (authFile != null) {
+                            OutlinedButton(
+                                onClick = onSendAuth,
+                                enabled = !isRunning,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, sem.cardBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("send_auth_button")
+                            ) {
+                                Text(stringResource(R.string.action_send_auth))
+                            }
+                        }
                     }
-                }
-                if (authFile != null) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = onSendAuth,
-                        enabled = !isRunning,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, sem.cardBorder),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("send_auth_button")
-                    ) {
-                        Text(stringResource(R.string.action_send_auth))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Optional Preloader File (.bin)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Optional EMI init after DA1; does not bypass failed Preloader handshake",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        CompactSafFileRow(
+                            title = preloaderFile?.name ?: "Not selected • Optional",
+                            subtitle = preloaderFile?.let { formatByteSize(it.size) } ?: "Tap to select preloader .bin",
+                            hasFile = preloaderFile != null,
+                            pickLabel = if (preloaderFile != null) "Change" else "Select",
+                            pickTag = "pick_preloader_button",
+                            clearTag = "clear_preloader_button",
+                            onPick = onPickPreloader,
+                            onClear = onClearPreloader
+                        )
                     }
                 }
             }
@@ -781,3 +761,86 @@ private fun DaSegmentPill(
         )
     }
 }
+
+@Composable
+private fun CompactSafFileRow(
+    title: String,
+    subtitle: String,
+    hasFile: Boolean,
+    pickLabel: String,
+    pickTag: String,
+    clearTag: String,
+    onPick: () -> Unit,
+    onClear: () -> Unit
+) {
+    val sem = LocalTelemetryColors.current
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = sem.consoleBg,
+        border = BorderStroke(1.dp, if (hasFile) sem.okTeal.copy(alpha = 0.55f) else sem.cardBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Description,
+                contentDescription = null,
+                tint = if (hasFile) sem.okTeal else sem.mutedText,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                    fontFamily = if (hasFile) JetBrainsMonoFontFamily else MaterialTheme.typography.labelLarge.fontFamily,
+                    color = if (hasFile) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            OutlinedButton(
+                onClick = onPick,
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, sem.cardBorder),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = sem.slateButton,
+                    contentColor = MaterialTheme.colorScheme.onSurface
+                ),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.testTag(pickTag)
+            ) {
+                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(14.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(pickLabel, fontSize = 11.sp, maxLines = 1)
+            }
+            TextButton(
+                onClick = onClear,
+                enabled = hasFile,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                modifier = Modifier.testTag(clearTag)
+            ) {
+                Text(
+                    text = "Clear",
+                    fontSize = 11.sp,
+                    color = if (hasFile) sem.warning else sem.mutedText.copy(alpha = 0.5f)
+                )
+            }
+        }
+    }
+}
+

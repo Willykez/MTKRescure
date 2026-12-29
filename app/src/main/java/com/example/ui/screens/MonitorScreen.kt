@@ -46,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.model.AttemptSummary
+import com.example.core.model.ConnectionStepperState
 import com.example.core.model.DeviceMode
 import com.example.core.model.OperationState
 import com.example.core.model.toHex16
@@ -54,6 +55,7 @@ import com.example.core.mtk.ChipProfileRegistry
 import com.example.core.mtk.MtkDeviceTelemetry
 import com.example.core.mtk.ParsedLogResult
 import com.example.core.usb.UsbDeviceSnapshot
+import com.example.ui.components.ConnectionStepperCard
 import com.example.ui.components.FinalAttemptBanner
 import com.example.ui.components.MonitorHeroCanvas
 import com.example.ui.components.OfflineTestBanner
@@ -68,6 +70,9 @@ import com.example.ui.theme.MtkAmberActionBrush
 fun MonitorScreen(
     snapshot: UsbDeviceSnapshot,
     telemetry: MtkDeviceTelemetry,
+    stepper: ConnectionStepperState,
+    daProtocolLabel: String,
+    storageLabel: String,
     operationState: OperationState,
     attemptSummary: AttemptSummary?,
     frozenTransferNote: String?,
@@ -217,6 +222,11 @@ fun MonitorScreen(
             }
         }
 
+        // 4-Step Connection Pipeline Stepper
+        item {
+            ConnectionStepperCard(stepper = stepper)
+        }
+
         // Optional Offline Parsed Result (strictly labeled PARSED FROM TEXT)
         if (testModeEnabled && parsedLogResult != null) {
             item {
@@ -224,28 +234,94 @@ fun MonitorScreen(
             }
         }
 
-        // Device Hardware Info Card
+        // Expanded 2-Column Device Info Grid
         item {
             TelemetryCard(
-                title = "Device Hardware Info",
+                title = "Device Info",
                 borderColor = sem.cardBorder
             ) {
-                val brand = snapshot.manufacturer?.takeIf { it.isNotBlank() } ?: "—"
-                val model = snapshot.productName?.takeIf { it.isNotBlank() } ?: "—"
-                val chipset = when {
-                    telemetry.hwCode == 0x0707 -> "MT6768 (Helio G81)"
-                    telemetry.chipProfile != null -> telemetry.chipProfile.name
+                val shortSpeed = when {
+                    !isAttached -> "—"
+                    snapshot.speedLabel.contains("480") -> "480 Mbps"
+                    snapshot.speedLabel.contains("12") -> "12 Mbps"
+                    snapshot.speedLabel.contains("5+") -> "5 Gbps"
+                    else -> snapshot.speedLabel
+                }
+                val vidPidText = if (isAttached) "%04X:%04X".format(snapshot.vendorId, snapshot.productId) else "—"
+                val cpuText = when {
+                    telemetry.hwCode == 0x0707 -> "MT6768 (0x0707)"
+                    telemetry.chipProfile != null -> "${telemetry.chipProfile.name} (${telemetry.hwCode?.toHex16() ?: "—"})"
                     telemetry.hwCode != null -> "HW ${telemetry.hwCode.toHex16()}"
                     else -> "—"
                 }
-                val hwCodeText = telemetry.hwCode?.toHex16() ?: "—"
-                val targetCfgText = telemetry.targetConfig?.raw?.toHex32() ?: "—"
+                val meidText = telemetry.meIdHex?.takeIf { it.isNotBlank() } ?: "—"
+                val socIdText = telemetry.socIdHex?.takeIf { it.isNotBlank() } ?: "—"
 
-                HardwareTableRow("Brand", brand)
-                HardwareTableRow("Model", model)
-                HardwareTableRow("Chipset", chipset, valueColor = if (telemetry.hwCode != null) sem.okTeal else MaterialTheme.colorScheme.onSurfaceVariant)
-                HardwareTableRow("Hardware Code", hwCodeText, valueColor = if (telemetry.hwCode != null) sem.brom else MaterialTheme.colorScheme.onSurfaceVariant)
-                HardwareTableRow("Target Config", targetCfgText, valueColor = if (telemetry.targetConfig != null) sem.warning else MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        DeviceGridCell(
+                            label = "Mode",
+                            value = snapshot.mode.label,
+                            valueColor = statusColor,
+                            modifier = Modifier.weight(1f)
+                        )
+                        DeviceGridCell(
+                            label = "VID:PID",
+                            value = vidPidText,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        DeviceGridCell(
+                            label = "Speed",
+                            value = shortSpeed,
+                            modifier = Modifier.weight(1f)
+                        )
+                        DeviceGridCell(
+                            label = "CPU / HW_CODE",
+                            value = cpuText,
+                            valueColor = if (telemetry.hwCode != null) sem.okTeal else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        DeviceGridCell(
+                            label = "Storage",
+                            value = storageLabel,
+                            modifier = Modifier.weight(1f)
+                        )
+                        DeviceGridCell(
+                            label = "DA Protocol",
+                            value = daProtocolLabel,
+                            valueColor = if (daProtocolLabel != "—") sem.blue else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        DeviceGridCell(
+                            label = "MEID",
+                            value = meidText,
+                            modifier = Modifier.weight(1f)
+                        )
+                        DeviceGridCell(
+                            label = "SOC ID",
+                            value = socIdText,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
             }
         }
 
@@ -449,6 +525,44 @@ private fun HardwareTableRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(0.58f)
         )
+    }
+}
+
+@Composable
+private fun DeviceGridCell(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface
+) {
+    val sem = LocalTelemetryColors.current
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, sem.cardBorder.copy(alpha = 0.7f))
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label.uppercase(),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelMedium,
+                fontFamily = JetBrainsMonoFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                color = valueColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

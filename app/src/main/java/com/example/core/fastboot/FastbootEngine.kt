@@ -3,6 +3,9 @@ package com.example.core.fastboot
 import android.content.ContentResolver
 import android.net.Uri
 import com.example.core.log.EventLogger
+import com.example.core.model.AbSlotInfo
+import com.example.core.model.BootControlSource
+import com.example.core.model.BootControlStatus
 import com.example.core.model.CancellationToken
 import com.example.core.model.MtkError
 import com.example.core.model.formatByteSize
@@ -43,8 +46,12 @@ class FastbootEngine(
             "preloader",
             "preloader_a",
             "preloader_b",
+            "preloader_raw",
             "md_udc",
-            "persist"
+            "persist",
+            "nvram",
+            "nvdata",
+            "seccfg"
         )
 
         fun isProtectedPartition(partition: String): Boolean {
@@ -375,4 +382,152 @@ class FastbootEngine(
             is FbResult.Err -> r
         }
     }
+
+    suspend fun readAbSlotStatus(
+        token: CancellationToken,
+        timestampText: String? = null
+    ): FbResult<BootControlStatus> {
+        val vars = linkedMapOf<String, String>()
+        val queries = listOf(
+            "current-slot",
+            "slot-count",
+            "slot-successful:a",
+            "slot-successful:b",
+            "slot-unbootable:a",
+            "slot-unbootable:b",
+            "slot-retry-count:a",
+            "slot-retry-count:b",
+            "unlocked",
+            "secure",
+            "verifiedbootstate"
+        )
+        for (key in queries) {
+            token.throwIfCancelled("Cancelled reading $key")
+            when (val res = getVar(key, token)) {
+                is FbResult.Ok -> if (res.value.isNotBlank()) vars[key] = res.value.trim()
+                is FbResult.Err -> {
+                    if (res.error is MtkError.UserCancelled ||
+                        res.error is MtkError.UsbDisconnected ||
+                        res.error is MtkError.UsbIoError
+                    ) {
+                        return res
+                    }
+                    // Individual unsupported getvar keys are non-fatal
+                }
+            }
+        }
+        return FbResult.Ok(buildBootControlFromVars(vars, timestampText))
+    }
+
+    fun buildBootControlFromVars(
+        vars: Map<String, String>,
+        timestampText: String? = null
+    ): BootControlStatus {
+        val currentRaw = vars["current-slot"]?.trim()?.lowercase(Locale.US).orEmpty()
+        val currentSuffix = if (currentRaw.isNotEmpty()) currentRaw.removePrefix("_") else "—"
+        val slotCount = vars["slot-count"]?.ifBlank { "—" } ?: "—"
+
+        fun buildSlot(suffix: String): AbSlotInfo {
+            val isActive = currentSuffix.equals(suffix, ignoreCase = true)
+            val succ = vars["slot-successful:$suffix"]?.ifBlank { "—" } ?: "—"
+            val unboot = vars["slot-unbootable:$suffix"]?.ifBlank { "—" } ?: "—"
+            val bootable = when (unboot.lowercase(Locale.US)) {
+                "no", "false", "0" -> "Yes"
+                "yes", "true", "1" -> "No"
+                else -> "—"
+            }
+            val retries = vars["slot-retry-count:$suffix"]?.ifBlank { "—" } ?: "—"
+            val priority = when {
+                isActive -> "Active"
+                currentSuffix == "a" || currentSuffix == "b" -> "Inactive"
+                else -> "—"
+            }
+            val verity = vars["verifiedbootstate"]?.ifBlank { "—" } ?: "—"
+            return AbSlotInfo(
+                suffix = suffix,
+                priority = priority,
+                triesRemaining = retries,
+                successfulBoot = succ.replaceFirstChar { it.uppercaseChar() },
+                bootable = bootable,
+                unbootable = unboot.replaceFirstChar { it.uppercaseChar() },
+                verity = verity
+            )
+        }
+
+        val unlockedRaw = vars["unlocked"]?.ifBlank { "—" } ?: "—"
+        val verifiedRaw = vars["verifiedbootstate"]?.ifBlank { "—" } ?: "—"
+        val secureRaw = vars["secure"]?.ifBlank { "—" } ?: "—"
+
+        return BootControlStatus(
+            source = BootControlSource.FASTBOOT,
+            offsetHex = "Fastboot getvar",
+            slotCount = slotCount,
+            currentSlotSuffix = if (currentSuffix == "—") "—" else "_$currentSuffix",
+            nextBootSlot = if (currentSuffix == "—") "—" else "Slot ${currentSuffix.uppercase(Locale.US)}",
+            crc32Hex = "N/A (Fastboot)",
+            slotA = buildSlot("a"),
+            slotB = buildSlot("b"),
+            bootloaderUnlocked = unlockedRaw.replaceFirstChar { it.uppercaseChar() },
+            verifiedBootState = verifiedRaw,
+            secureBoot = secureRaw.replaceFirstChar { it.uppercaseChar() },
+            flashLockNote = if (unlockedRaw.equals("yes", true)) {
+                "Bootloader unlocked — safe partition flashing enabled."
+            } else if (unlockedRaw.equals("no", true)) {
+                "Bootloader locked — flashing unsigned partitions will be rejected."
+            } else {
+                "Query getvar:unlocked in Fastboot to confirm lock state."
+            },
+            infoMessage = "Live A/B slot telemetry read from Fastboot.",
+            lastVerifiedAt = timestampText
+        )
+    }
+
+    suspend fun setActiveSlot(
+        slot: String,
+        token: CancellationToken,
+        timestampText: String? = null
+    ): FbResult<BootControlStatus> {
+        val clean = slot.trim().lowercase(Locale.US).removePrefix("_")
+        if (clean != "a" && clean != "b") {
+            return FbResult.Err(
+                MtkError.FastbootProtocolError("set_active:$slot", "Invalid slot '$slot'. Use 'a' or 'b'.")
+            )
+        }
+        when (val sw = executeCommand("set_active:$clean", timeoutMs = 10_000, token = token)) {
+            is FbResult.Err -> return sw
+            is FbResult.Ok -> logger.info("FB", "set_active:$clean accepted; verifying with read-back…")
+        }
+        return when (val verify = readAbSlotStatus(token, timestampText)) {
+            is FbResult.Err -> verify
+            is FbResult.Ok -> {
+                val readBack = verify.value.currentSlotSuffix.removePrefix("_").lowercase(Locale.US)
+                if (readBack == clean) {
+                    logger.info("FB", "Read-back verified: current-slot is now _$clean.", code = "SLOT_OK")
+                    FbResult.Ok(
+                        verify.value.copy(
+                            infoMessage = "Verified active slot switched to Slot ${clean.uppercase(Locale.US)} (_$clean)."
+                        )
+                    )
+                } else {
+                    FbResult.Err(
+                        MtkError.FastbootProtocolError(
+                            command = "getvar:current-slot",
+                            deviceMessage = "Read-back mismatch: expected '_$clean' but device reported '${verify.value.currentSlotSuffix}'.",
+                            atStage = "FASTBOOT_SLOT"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun runRawCommand(
+        command: String,
+        token: CancellationToken
+    ): FbResult<Pair<FastbootResponse, List<String>>> = executeCommand(
+        command = command.trim(),
+        expectData = false,
+        timeoutMs = 15_000,
+        token = token
+    )
 }

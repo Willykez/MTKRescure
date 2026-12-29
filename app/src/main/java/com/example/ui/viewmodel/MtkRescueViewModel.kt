@@ -6,17 +6,23 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import com.example.core.fastboot.FastbootEngine
+import com.example.core.fastboot.FastbootResponse
 import com.example.core.fastboot.SparseImageInfo
 import com.example.core.fastboot.SparseImageParser
 import com.example.core.fastboot.TransferProgress
 import com.example.core.log.EventLogger
 import com.example.core.model.AttemptStatus
 import com.example.core.model.AttemptSummary
+import com.example.core.model.BootControlStatus
 import com.example.core.model.CancellationToken
 import com.example.core.model.DeviceMode
 import com.example.core.model.LogEntry
 import com.example.core.model.MtkError
 import com.example.core.model.OperationState
+import com.example.core.model.ScatterFilter
+import com.example.core.model.ScatterFlashMode
+import com.example.core.model.TerminalLine
+import com.example.core.model.TerminalLineKind
 import com.example.core.model.formatByteSize
 import com.example.core.model.parseFlexibleLong
 import com.example.core.model.toHex16
@@ -29,6 +35,8 @@ import com.example.core.mtk.MtkProtocol
 import com.example.core.mtk.MtkResult
 import com.example.core.mtk.OfflineLogParser
 import com.example.core.mtk.ParsedLogResult
+import com.example.core.mtk.SafetyTier
+import com.example.core.mtk.ScatterParser
 import com.example.core.mtk.TargetConfig
 import com.example.core.mtk.XFlashCommandMap
 import com.example.core.mtk.XFlashProtocol
@@ -173,6 +181,9 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
     private val _certFile = MutableStateFlow<PickedFile?>(null)
     val certFile: StateFlow<PickedFile?> = _certFile.asStateFlow()
 
+    private val _preloaderFile = MutableStateFlow<PickedFile?>(null)
+    val preloaderFile: StateFlow<PickedFile?> = _preloaderFile.asStateFlow()
+
     private val _bromPayloadFile = MutableStateFlow<PickedFile?>(null)
     val bromPayloadFile: StateFlow<PickedFile?> = _bromPayloadFile.asStateFlow()
 
@@ -186,6 +197,28 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _fastbootState = MutableStateFlow(FastbootUiState())
     val fastbootState: StateFlow<FastbootUiState> = _fastbootState.asStateFlow()
+
+    private val _scatterState = MutableStateFlow(ScatterUiState())
+    val scatterState: StateFlow<ScatterUiState> = _scatterState.asStateFlow()
+
+    private val _bootControlState = MutableStateFlow(BootControlStatus())
+    val bootControlState: StateFlow<BootControlStatus> = _bootControlState.asStateFlow()
+
+    private var terminalLineSeq = 1L
+    private val _terminalLines = MutableStateFlow(
+        listOf(
+            TerminalLine(
+                id = 0L,
+                timeText = logger.nowTimeText(),
+                kind = TerminalLineKind.BANNER,
+                text = "MtkRescue Fastboot Terminal — Type 'help' to see available commands."
+            )
+        )
+    )
+    val terminalLines: StateFlow<List<TerminalLine>> = _terminalLines.asStateFlow()
+
+    private val _terminalHistory = MutableStateFlow<List<String>>(emptyList())
+    val terminalHistory: StateFlow<List<String>> = _terminalHistory.asStateFlow()
 
     private val _pendingDaAction = MutableStateFlow<PendingDaActionModal?>(null)
     val pendingDaAction: StateFlow<PendingDaActionModal?> = _pendingDaAction.asStateFlow()
@@ -644,6 +677,32 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
         logger.info("PAYLOAD", "Loaded external BROM payload: ${picked.name} (${formatByteSize(picked.size)})")
     }
 
+    fun onPreloaderFilePicked(uri: Uri) {
+        val picked = queryFileMeta(uri) ?: return
+        _preloaderFile.value = picked
+        logger.info("DA", "Loaded optional Preloader EMI file: ${picked.name} (${formatByteSize(picked.size)})")
+    }
+
+    fun clearDaFile() {
+        _daInspection.value = null
+        logger.info("DA", "Cleared selected DA file.")
+    }
+
+    fun clearAuthFile() {
+        _authFile.value = null
+        logger.info("AUTH", "Cleared selected AUTH file.")
+    }
+
+    fun clearCertFile() {
+        _certFile.value = null
+        logger.info("CERT", "Cleared selected CERT file.")
+    }
+
+    fun clearPreloaderFile() {
+        _preloaderFile.value = null
+        logger.info("DA", "Cleared optional Preloader file.")
+    }
+
     fun updateBromPayloadAddr(hex: String) {
         _bromPayloadAddrHex.value = hex
     }
@@ -1074,6 +1133,468 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
         val maxDl = vars["max-download-size"]?.let { parseFlexibleLong(it) }
         _fastbootState.update {
             it.copy(vars = vars, maxDownloadSizeBytes = maxDl)
+        }
+        if (vars.isNotEmpty()) {
+            _bootControlState.value = fastbootEngine.buildBootControlFromVars(vars, logger.nowTimeText())
+        }
+    }
+
+    // --- Scatter Tool Actions ---
+
+    fun onScatterTreePicked(treeUri: Uri) {
+        try {
+            getApplication<Application>().contentResolver.takePersistableUriPermission(
+                treeUri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        } catch (_: SecurityException) {
+            // Transient permission still valid for current session
+        }
+        _scatterState.update { it.copy(isLoading = true, loadError = null) }
+        vmScope.launch(Dispatchers.IO) {
+            val res = ScatterParser.parseFromFolderTree(getApplication<Application>().contentResolver, treeUri)
+            res.fold(
+                onSuccess = { parsed ->
+                    _scatterState.update {
+                        it.copy(
+                            result = parsed,
+                            isLoading = false,
+                            loadError = null,
+                            activeFilter = ScatterFilter.FOUND_ONLY,
+                            selectedPartitions = emptySet(),
+                            reviewSheetVisible = false
+                        )
+                    }
+                    _fastbootState.update {
+                        it.copy(scatterSummary = "${parsed.identity.scatterFileName} — ${parsed.summaryChipText}")
+                    }
+                    logger.info(
+                        "SCATTER",
+                        "Parsed ${parsed.identity.platform} / ${parsed.identity.project} (${parsed.summaryChipText})"
+                    )
+                },
+                onFailure = { e ->
+                    val msg = e.message ?: "Failed scanning scatter folder."
+                    _scatterState.update { it.copy(isLoading = false, loadError = msg) }
+                    logger.error("SCATTER", msg)
+                }
+            )
+        }
+    }
+
+    fun onScatterFilePicked(uri: Uri) {
+        val picked = queryFileMeta(uri) ?: return
+        _scatterState.update { it.copy(isLoading = true, loadError = null) }
+        vmScope.launch(Dispatchers.IO) {
+            val res = ScatterParser.parseSingleFile(
+                getApplication<Application>().contentResolver,
+                uri,
+                picked.name
+            )
+            res.fold(
+                onSuccess = { parsed ->
+                    _scatterState.update {
+                        it.copy(
+                            result = parsed,
+                            isLoading = false,
+                            loadError = null,
+                            activeFilter = ScatterFilter.ALL,
+                            selectedPartitions = emptySet(),
+                            reviewSheetVisible = false
+                        )
+                    }
+                    _fastbootState.update {
+                        it.copy(
+                            pickedScatter = picked,
+                            scatterSummary = "${picked.name} — ${parsed.partitions.size} partition(s)"
+                        )
+                    }
+                    logger.info(
+                        "SCATTER",
+                        "Loaded scatter ${picked.name}: ${parsed.identity.platform} / ${parsed.partitions.size} partition(s). Use Folder picker to match sibling .img files."
+                    )
+                },
+                onFailure = { e ->
+                    val msg = e.message ?: "Failed parsing scatter file."
+                    _scatterState.update { it.copy(isLoading = false, loadError = msg) }
+                    logger.error("SCATTER", msg)
+                }
+            )
+        }
+    }
+
+    fun setScatterMode(mode: ScatterFlashMode) {
+        if (mode == ScatterFlashMode.FIRMWARE_UPGRADE && !_scatterState.value.firmwareUpgradeUnlocked) {
+            logger.warn("SAFE", "Firmware Upgrade is locked — enable the caution toggle first.")
+            return
+        }
+        _scatterState.update { it.copy(flashMode = mode) }
+    }
+
+    fun setFirmwareUpgradeUnlocked(unlocked: Boolean) {
+        _scatterState.update {
+            it.copy(
+                firmwareUpgradeUnlocked = unlocked,
+                flashMode = if (!unlocked) ScatterFlashMode.DOWNLOAD_ONLY else it.flashMode
+            )
+        }
+    }
+
+    fun setScatterFilter(filter: ScatterFilter) {
+        _scatterState.update { it.copy(activeFilter = filter) }
+    }
+
+    fun setScatterSearch(query: String) {
+        _scatterState.update { it.copy(searchQuery = query) }
+    }
+
+    fun toggleScatterPartition(name: String) {
+        val part = _scatterState.value.allPartitions.firstOrNull { it.name == name } ?: return
+        if (part.tier == SafetyTier.RED) {
+            logger.warn("SAFE", "Blocked selection of RED critical partition '${part.name}'.")
+            _protectedModal.value = ProtectedPartitionModalState(
+                partition = part.name,
+                actionLabel = "Unlock ${part.name} (RED)",
+                isErase = false
+            )
+            return
+        }
+        if (!part.isFound || part.exceedsSlot) {
+            logger.warn("SCATTER", "Cannot select '${part.name}': image missing or exceeds slot size.")
+            return
+        }
+        _scatterState.update { st ->
+            val next = if (name in st.selectedPartitions) {
+                st.selectedPartitions - name
+            } else {
+                st.selectedPartitions + name
+            }
+            st.copy(selectedPartitions = next)
+        }
+    }
+
+    fun selectRecommendedScatter() {
+        val recommended = _scatterState.value.allPartitions
+            .filter { p -> p.tier == SafetyTier.GREEN && p.isFound && p.fitsSlot && !FastbootEngine.isProtectedPartition(p.name) }
+            .map { it.name }
+            .toSet()
+        _scatterState.update { it.copy(selectedPartitions = recommended) }
+        logger.info("SCATTER", "Selected ${recommended.size} GREEN rescue-safe partition(s) (YELLOW/RED excluded).")
+    }
+
+    fun clearScatterSelection() {
+        _scatterState.update { it.copy(selectedPartitions = emptySet()) }
+    }
+
+    fun requestScatterReview() {
+        if (_scatterState.value.selectedCount == 0) return
+        _scatterState.update { it.copy(reviewSheetVisible = true) }
+    }
+
+    fun dismissScatterReview() {
+        _scatterState.update { it.copy(reviewSheetVisible = false) }
+    }
+
+    fun confirmScatterReviewAndFlash() {
+        val st = _scatterState.value
+        val targets = st.selectedPartitionObjects.filter { it.isFound && it.fitsSlot }
+        _scatterState.update { it.copy(reviewSheetVisible = false) }
+        if (targets.isEmpty()) return
+
+        val snap = usbSnapshot.value
+        if (snap.mode != DeviceMode.FASTBOOT && snap.mode != DeviceMode.FASTBOOTD) {
+            handleMtkError(
+                MtkError.FastbootProtocolError(
+                    command = "scatter_flash",
+                    deviceMessage = "Device is in ${snap.mode.label} mode. Connect in Fastboot/fastbootd to flash scatter images safely, or complete DA setup first.",
+                    atStage = "SCATTER_FLASH"
+                )
+            )
+            return
+        }
+
+        launchUsbJob(stage = "SCATTER_FLASH", label = "Scatter Flash (${targets.size} partition(s))") { token ->
+            if (!ensureConnected(token, "SCATTER_FLASH")) return@launchUsbJob
+            val resolver = getApplication<Application>().contentResolver
+            for ((idx, part) in targets.withIndex()) {
+                token.throwIfCancelled("Cancelled before flashing ${part.name}")
+                val uri = part.localUri ?: continue
+                val size = part.localSizeBytes ?: continue
+                lastTotalBytes = size
+                lastSentBytes = 0L
+                val res = fastbootEngine.downloadAndFlash(
+                    resolver = resolver,
+                    imageUri = uri,
+                    imageSize = size,
+                    partition = part.name,
+                    token = token
+                ) { p ->
+                    lastSentBytes = p.sentBytes
+                    lastTotalBytes = p.totalBytes
+                    _fastbootState.update { it.copy(progress = p) }
+                    val pct = if (p.totalBytes > 0) p.sentBytes.toFloat() / p.totalBytes else null
+                    _operationState.value = OperationState.Running(
+                        stage = "SCATTER_FLASH",
+                        label = "[${idx + 1}/${targets.size}] ${part.name}: ${p.phase}",
+                        progress = pct,
+                        detail = "${formatByteSize(p.sentBytes)} / ${formatByteSize(p.totalBytes)}"
+                    )
+                }
+                if (res is FastbootEngine.FbResult.Err) {
+                    handleMtkError(res.error)
+                    return@launchUsbJob
+                }
+            }
+            recordSuccess(
+                stage = "SCATTER_FLASH",
+                title = "Scatter Flash Complete",
+                message = "Flashed ${targets.size} partition(s) cleanly (userdata / metadata / preloader untouched)."
+            )
+        }
+    }
+
+    // --- Dual-Transport A/B Slot Manager ---
+
+    fun refreshBootControl() {
+        val mode = usbSnapshot.value.mode
+        if (mode == DeviceMode.FASTBOOT || mode == DeviceMode.FASTBOOTD) {
+            launchUsbJob(stage = "FASTBOOT_SLOT", label = "Read A/B BootControl") { token ->
+                if (!ensureConnected(token, "FASTBOOT_SLOT")) return@launchUsbJob
+                when (val res = fastbootEngine.readAbSlotStatus(token, logger.nowTimeText())) {
+                    is FastbootEngine.FbResult.Ok -> {
+                        _bootControlState.value = res.value
+                        recordSuccess(
+                            stage = "FASTBOOT_SLOT",
+                            title = "A/B Status Updated",
+                            message = "Current slot: ${res.value.currentSlotSuffix} (count=${res.value.slotCount})."
+                        )
+                    }
+                    is FastbootEngine.FbResult.Err -> handleMtkError(res.error)
+                }
+            }
+        } else {
+            _bootControlState.update {
+                it.copy(
+                    infoMessage = if (mode == DeviceMode.DISCONNECTED) {
+                        "Connect in Fastboot for live getvar slot data, or start a DA session for BootControl (0x800)."
+                    } else {
+                        "Currently in ${mode.label}. BootControl metadata at Offset 0x800 requires an active DA session, or switch to Fastboot."
+                    }
+                )
+            }
+            logger.info("SLOT", "A/B refresh skipped: mode=${mode.label} (needs FASTBOOT or active DA session).")
+        }
+    }
+
+    fun setSlotActive(slot: String) {
+        val clean = slot.trim().lowercase(Locale.US).removePrefix("_")
+        launchUsbJob(stage = "FASTBOOT_SLOT", label = "Set Active Slot ${clean.uppercase(Locale.US)}") { token ->
+            if (!ensureConnected(token, "FASTBOOT_SLOT")) return@launchUsbJob
+            val mode = usbTransport.currentMode
+            if (mode != DeviceMode.FASTBOOT && mode != DeviceMode.FASTBOOTD) {
+                handleMtkError(
+                    MtkError.FastbootProtocolError(
+                        command = "set_active:$clean",
+                        deviceMessage = "Slot switching requires Fastboot/fastbootd or an active DA session.",
+                        atStage = "FASTBOOT_SLOT"
+                    )
+                )
+                return@launchUsbJob
+            }
+            when (val res = fastbootEngine.setActiveSlot(clean, token, logger.nowTimeText())) {
+                is FastbootEngine.FbResult.Ok -> {
+                    _bootControlState.value = res.value
+                    recordSuccess(
+                        stage = "FASTBOOT_SLOT",
+                        title = "Slot ${clean.uppercase(Locale.US)} Active",
+                        message = res.value.infoMessage
+                    )
+                }
+                is FastbootEngine.FbResult.Err -> handleMtkError(res.error)
+            }
+        }
+    }
+
+    // --- Interactive Fastboot Terminal ---
+
+    private fun appendTerminal(kind: TerminalLineKind, text: String) {
+        val line = TerminalLine(
+            id = terminalLineSeq++,
+            timeText = logger.nowTimeText(),
+            kind = kind,
+            text = text
+        )
+        _terminalLines.update { existing -> (existing + line).takeLast(500) }
+    }
+
+    fun clearTerminal() {
+        _terminalLines.value = listOf(
+            TerminalLine(
+                id = terminalLineSeq++,
+                timeText = logger.nowTimeText(),
+                kind = TerminalLineKind.BANNER,
+                text = "Terminal cleared — Type 'help' to see available commands."
+            )
+        )
+    }
+
+    fun appendTerminalFileNote() {
+        val img = _fastbootState.value.pickedImage
+        if (img != null) {
+            appendTerminal(
+                TerminalLineKind.LOCAL,
+                "Selected SAF image: ${img.name} (${formatByteSize(img.size)})"
+            )
+        } else {
+            appendTerminal(
+                TerminalLineKind.INFO,
+                "No image selected yet. Pick a .img file from the Flash tab."
+            )
+        }
+    }
+
+    fun executeTerminalCommand(rawInput: String) {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return
+
+        _terminalHistory.update { hist ->
+            if (hist.lastOrNull() == trimmed) hist else (hist + trimmed).takeLast(40)
+        }
+        appendTerminal(TerminalLineKind.COMMAND, "> $trimmed")
+
+        val lower = trimmed.lowercase(Locale.US)
+        when (lower) {
+            "clear" -> {
+                clearTerminal()
+                return
+            }
+            "help" -> {
+                appendTerminal(
+                    TerminalLineKind.INFO,
+                    "Available commands:\n" +
+                        "  fastboot devices      List attached USB device\n" +
+                        "  getvar all            Read all Fastboot variables\n" +
+                        "  getvar <name>         Query a single variable\n" +
+                        "  set_active <a|b>      Switch slot with read-back verify\n" +
+                        "  reboot-bootloader     Reboot to bootloader\n" +
+                        "  reboot-fastboot       Reboot to fastbootd\n" +
+                        "  reboot-recovery       Reboot to recovery\n" +
+                        "  clear                 Clear terminal output"
+                )
+                return
+            }
+            "fastboot devices", "devices" -> {
+                val snap = usbTransport.snapshot.value
+                if (snap.mode == DeviceMode.DISCONNECTED) {
+                    appendTerminal(TerminalLineKind.INFO, "(no USB device detected)")
+                } else {
+                    val serial = snap.serialNumber?.ifBlank { "unknown" } ?: "usb-otg"
+                    val vidPid = "%04X:%04X".format(snap.vendorId, snap.productId)
+                    appendTerminal(
+                        TerminalLineKind.OKAY,
+                        "$serial\t${snap.mode.label.lowercase(Locale.US)}\t($vidPid)"
+                    )
+                }
+                return
+            }
+        }
+
+        // Normalize common host fastboot syntax into raw wire commands
+        val wireCommand = when {
+            lower == "getvar all" -> "getvar:all"
+            lower.startsWith("getvar ") -> "getvar:${trimmed.substring(7).trim()}"
+            lower == "set_active a" || lower == "set_active b" -> "set_active:${lower.last()}"
+            lower == "reboot-fastboot" || lower == "reboot fastboot" -> "reboot-fastboot"
+            lower == "reboot-bootloader" || lower == "reboot bootloader" -> "reboot-bootloader"
+            lower == "reboot-recovery" || lower == "reboot recovery" -> "reboot-recovery"
+            lower.startsWith("fastboot ") -> {
+                val sub = trimmed.substring(9).trim()
+                when {
+                    sub.startsWith("getvar ", true) -> "getvar:${sub.substring(7).trim()}"
+                    else -> sub
+                }
+            }
+            else -> trimmed
+        }
+
+        // Safety guard against accidental destructive commands typed raw
+        if (wireCommand.startsWith("erase:", true) || wireCommand.startsWith("flash:", true)) {
+            val part = wireCommand.substringAfter(':').trim()
+            if (FastbootEngine.isProtectedPartition(part)) {
+                appendTerminal(
+                    TerminalLineKind.FAIL,
+                    "BLOCKED: '$part' is a RED critical partition. Use the Flash tab confirmation gate."
+                )
+                return
+            }
+        }
+
+        val snap = usbSnapshot.value
+        if (snap.mode != DeviceMode.FASTBOOT && snap.mode != DeviceMode.FASTBOOTD) {
+            appendTerminal(
+                TerminalLineKind.FAIL,
+                "FAIL Not connected in Fastboot mode (current: ${snap.mode.label})."
+            )
+            return
+        }
+
+        launchUsbJob(stage = "FASTBOOT_CMD", label = wireCommand) { token ->
+            if (!ensureConnected(token, "FASTBOOT_CMD")) {
+                appendTerminal(TerminalLineKind.CANCEL, "CANCEL Could not open USB device.")
+                return@launchUsbJob
+            }
+            appendTerminal(TerminalLineKind.TX, "TX  $wireCommand")
+            try {
+                if (wireCommand.startsWith("set_active:", true)) {
+                    val slot = wireCommand.substringAfter(':').trim()
+                    when (val res = fastbootEngine.setActiveSlot(slot, token, logger.nowTimeText())) {
+                        is FastbootEngine.FbResult.Ok -> {
+                            _bootControlState.value = res.value
+                            appendTerminal(TerminalLineKind.OKAY, "OKAY ${res.value.infoMessage}")
+                            recordSuccess("FASTBOOT_CMD", "Command OK", res.value.infoMessage)
+                        }
+                        is FastbootEngine.FbResult.Err -> {
+                            appendTerminal(TerminalLineKind.FAIL, "FAIL ${res.error.detail}")
+                            handleMtkError(res.error)
+                        }
+                    }
+                } else {
+                    when (val res = fastbootEngine.runRawCommand(wireCommand, token)) {
+                        is FastbootEngine.FbResult.Ok -> {
+                            val (resp, infoLines) = res.value
+                            infoLines.forEach { appendTerminal(TerminalLineKind.INFO, "INFO $it") }
+                            when (resp) {
+                                is FastbootResponse.Okay -> {
+                                    appendTerminal(TerminalLineKind.OKAY, "OKAY ${resp.message}".trim())
+                                    recordSuccess("FASTBOOT_CMD", "OKAY", resp.message.ifBlank { wireCommand })
+                                }
+                                is FastbootResponse.Fail -> {
+                                    appendTerminal(TerminalLineKind.FAIL, "FAIL ${resp.message}")
+                                }
+                                else -> appendTerminal(TerminalLineKind.INFO, resp.toString())
+                            }
+                            if (wireCommand.equals("getvar:all", true)) {
+                                val parsedMap = linkedMapOf<String, String>()
+                                infoLines.forEach { line ->
+                                    val idx = line.indexOf(':')
+                                    if (idx > 0) {
+                                        parsedMap[line.substring(0, idx).trim()] = line.substring(idx + 1).trim()
+                                    }
+                                }
+                                if (parsedMap.isNotEmpty()) updateFastbootVars(parsedMap)
+                            }
+                        }
+                        is FastbootEngine.FbResult.Err -> {
+                            val kind = if (res.error is MtkError.UserCancelled) TerminalLineKind.CANCEL else TerminalLineKind.FAIL
+                            appendTerminal(kind, "${res.error.code}: ${res.error.detail}")
+                            handleMtkError(res.error)
+                        }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                appendTerminal(TerminalLineKind.CANCEL, "CANCEL USER_CANCELLED (${ce.message ?: "aborted"})")
+                throw ce
+            }
         }
     }
 

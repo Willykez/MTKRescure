@@ -1,13 +1,15 @@
 <resources>
     <string name="app_name">MtkRescue</string>
     <string name="nav_monitor">Monitor</string>
-    <string name="nav_da_payload">DA &amp; Payload</string>
-    <string name="nav_fastboot">Fastboot</string>
+    <string name="nav_da_payload">DA/Files</string>
+    <string name="nav_fastboot">Flash</string>
+    <string name="nav_terminal">Terminal</string>
     <string name="nav_logs">Logs</string>
     <string name="title_usb_telemetry">MtkRescue</string>
-    <string name="title_da_payload">DA &amp; Payload Selector</string>
-    <string name="title_fastboot_flash">Fastboot Flasher</string>
-    <string name="title_event_logs">Live Telemetry &amp; Logs</string>
+    <string name="title_da_payload">DA &amp; Files</string>
+    <string name="title_fastboot_flash">Flash Tool</string>
+    <string name="title_terminal">Terminal</string>
+    <string name="title_event_logs">Telemetry Logs</string>
     <string name="action_connect_handshake">Connect &amp; Handshake</string>
     <string name="action_cancel">Cancel</string>
     <string name="action_disconnect">Disconnect</string>

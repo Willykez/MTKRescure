@@ -8,8 +8,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
@@ -20,6 +22,7 @@ import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Monitor
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Description
@@ -29,6 +32,7 @@ import androidx.compose.material.icons.rounded.Monitor
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -47,8 +51,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -60,16 +66,19 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.components.AuthRequiredDialog
 import com.example.ui.components.DaActionAuthDialog
+import com.example.ui.components.ModeBadge
 import com.example.ui.components.PreFlashConfirmDialog
 import com.example.ui.components.ProtectedPartitionDialog
 import com.example.ui.components.SettingsBottomSheet
 import com.example.ui.screens.DaPayloadScreen
-import com.example.ui.screens.FastbootScreen
+import com.example.ui.screens.FlashHubScreen
 import com.example.ui.screens.LogsScreen
 import com.example.ui.screens.MonitorScreen
+import com.example.ui.screens.TerminalScreen
 import com.example.ui.theme.LocalTelemetryColors
 import com.example.ui.theme.MtkAppBackgroundBrush
 import com.example.ui.theme.MtkRescueTheme
+import com.example.ui.viewmodel.ConnectionStepperMapper
 import com.example.ui.viewmodel.DaActionType
 import com.example.ui.viewmodel.MtkRescueViewModel
 
@@ -95,6 +104,10 @@ class MainActivity : ComponentActivity() {
         uri?.let { viewModel.onCertFilePicked(it) }
     }
 
+    private val pickPreloaderLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { viewModel.onPreloaderFilePicked(it) }
+    }
+
     private val pickPayloadLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { viewModel.onBromPayloadPicked(it) }
     }
@@ -104,7 +117,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private val pickScatterLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let { viewModel.onScatterPicked(it) }
+        uri?.let { viewModel.onScatterFilePicked(it) }
+    }
+
+    private val pickScatterTreeLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        uri?.let { viewModel.onScatterTreePicked(it) }
     }
 
     private val exportLogsLauncher = registerForActivityResult(
@@ -136,9 +153,11 @@ class MainActivity : ComponentActivity() {
                     onPickDa = { pickDaLauncher.launch(arrayOf("*/*")) },
                     onPickAuth = { pickAuthLauncher.launch(arrayOf("*/*")) },
                     onPickCert = { pickCertLauncher.launch(arrayOf("*/*")) },
+                    onPickPreloader = { pickPreloaderLauncher.launch(arrayOf("*/*")) },
                     onPickPayload = { pickPayloadLauncher.launch(arrayOf("*/*")) },
                     onPickImage = { pickImageLauncher.launch(arrayOf("*/*")) },
-                    onPickScatter = { pickScatterLauncher.launch(arrayOf("text/*", "application/xml", "*/*")) },
+                    onPickScatterFolder = { pickScatterTreeLauncher.launch(null) },
+                    onPickScatterFile = { pickScatterLauncher.launch(arrayOf("text/*", "application/xml", "*/*")) },
                     onExportLogs = { exportLogsLauncher.launch("mtk_rescue_log.txt") }
                 )
             }
@@ -155,9 +174,11 @@ private fun MtkRescueApp(
     onPickDa: () -> Unit,
     onPickAuth: () -> Unit,
     onPickCert: () -> Unit,
+    onPickPreloader: () -> Unit,
     onPickPayload: () -> Unit,
     onPickImage: () -> Unit,
-    onPickScatter: () -> Unit,
+    onPickScatterFolder: () -> Unit,
+    onPickScatterFile: () -> Unit,
     onExportLogs: () -> Unit
 ) {
     val sem = LocalTelemetryColors.current
@@ -165,6 +186,7 @@ private fun MtkRescueApp(
         NavTab(R.string.nav_monitor, Icons.Rounded.Monitor, Icons.Outlined.Monitor, "tab_monitor"),
         NavTab(R.string.nav_da_payload, Icons.Rounded.Memory, Icons.Outlined.Memory, "tab_da"),
         NavTab(R.string.nav_fastboot, Icons.Rounded.Bolt, Icons.Outlined.Bolt, "tab_fastboot"),
+        NavTab(R.string.nav_terminal, Icons.Rounded.Terminal, Icons.Outlined.Terminal, "tab_terminal"),
         NavTab(R.string.nav_logs, Icons.Rounded.Description, Icons.Outlined.Description, "tab_logs")
     )
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -181,10 +203,15 @@ private fun MtkRescueApp(
     val daParams by viewModel.daParams.collectAsStateWithLifecycle()
     val authFile by viewModel.authFile.collectAsStateWithLifecycle()
     val certFile by viewModel.certFile.collectAsStateWithLifecycle()
+    val preloaderFile by viewModel.preloaderFile.collectAsStateWithLifecycle()
     val bromPayloadFile by viewModel.bromPayloadFile.collectAsStateWithLifecycle()
     val bromPayloadAddrHex by viewModel.bromPayloadAddrHex.collectAsStateWithLifecycle()
     val xflashMap by viewModel.xflashMap.collectAsStateWithLifecycle()
     val fastbootState by viewModel.fastbootState.collectAsStateWithLifecycle()
+    val scatterState by viewModel.scatterState.collectAsStateWithLifecycle()
+    val bootControlState by viewModel.bootControlState.collectAsStateWithLifecycle()
+    val terminalLines by viewModel.terminalLines.collectAsStateWithLifecycle()
+    val terminalHistory by viewModel.terminalHistory.collectAsStateWithLifecycle()
     val logs by viewModel.logs.collectAsStateWithLifecycle()
     val attemptLogs by viewModel.attemptLogs.collectAsStateWithLifecycle()
     val pendingDaAction by viewModel.pendingDaAction.collectAsStateWithLifecycle()
@@ -195,10 +222,17 @@ private fun MtkRescueApp(
     val pastedLogInput by viewModel.pastedLogInput.collectAsStateWithLifecycle()
     val parsedLogResult by viewModel.parsedLogResult.collectAsStateWithLifecycle()
 
+    val stepper = remember(snapshot, telemetry, opState, attemptSummary) {
+        ConnectionStepperMapper.compute(snapshot, telemetry, opState, attemptSummary)
+    }
+    val daProtocolLabel = daInspection?.format?.label ?: "—"
+    val storageLabel = scatterState.result?.identity?.storage?.takeIf { it != "Unknown" } ?: "—"
+
     val titles = listOf(
         stringResource(R.string.title_usb_telemetry),
         stringResource(R.string.title_da_payload),
         stringResource(R.string.title_fastboot_flash),
+        stringResource(R.string.title_terminal),
         stringResource(R.string.title_event_logs)
     )
 
@@ -233,56 +267,63 @@ private fun MtkRescueApp(
                         )
                     },
                     actions = {
-                        when (selectedTab) {
-                            1 -> {
-                                IconButton(
-                                    onClick = { showDaInfoDialog = true },
-                                    modifier = Modifier.testTag("open_da_info_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Info,
-                                        contentDescription = "DA and Signing Information",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(22.dp)
-                                    )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.padding(end = 2.dp)
+                        ) {
+                            ModeBadge(mode = snapshot.mode, isConnected = snapshot.isConnected)
+                            when (selectedTab) {
+                                1 -> {
+                                    IconButton(
+                                        onClick = { showDaInfoDialog = true },
+                                        modifier = Modifier.testTag("open_da_info_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Info,
+                                            contentDescription = "DA and Signing Information",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                 }
-                            }
-                            3 -> {
-                                IconButton(
-                                    onClick = { autoScrollLogs = !autoScrollLogs },
-                                    modifier = Modifier.testTag("toggle_log_autoscroll_button")
-                                ) {
-                                    Icon(
-                                        imageVector = if (autoScrollLogs) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        contentDescription = if (autoScrollLogs) "Pause log auto-scroll" else "Resume log auto-scroll",
-                                        tint = if (autoScrollLogs) MaterialTheme.colorScheme.onSurface else sem.blue,
-                                        modifier = Modifier.size(22.dp)
-                                    )
+                                4 -> {
+                                    IconButton(
+                                        onClick = { autoScrollLogs = !autoScrollLogs },
+                                        modifier = Modifier.testTag("toggle_log_autoscroll_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (autoScrollLogs) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                            contentDescription = if (autoScrollLogs) "Pause log auto-scroll" else "Resume log auto-scroll",
+                                            tint = if (autoScrollLogs) MaterialTheme.colorScheme.onSurface else sem.blue,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = viewModel::clearLogs,
+                                        modifier = Modifier.testTag("clear_logs_topbar_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteSweep,
+                                            contentDescription = "Clear live logs",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                 }
-                                IconButton(
-                                    onClick = viewModel::clearLogs,
-                                    modifier = Modifier.testTag("clear_logs_topbar_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DeleteSweep,
-                                        contentDescription = "Clear live logs",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                            }
-                            else -> {
-                                IconButton(
-                                    onClick = { showSettingsSheet = true },
-                                    modifier = Modifier.testTag("open_settings_sheet_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Settings,
-                                        contentDescription = "Open Settings & Offline Log Parser",
-                                        tint = if (testModeEnabled) MaterialTheme.colorScheme.tertiary
-                                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(22.dp)
-                                    )
+                                else -> {
+                                    IconButton(
+                                        onClick = { showSettingsSheet = true },
+                                        modifier = Modifier.testTag("open_settings_sheet_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Settings,
+                                            contentDescription = "Open Settings & Offline Log Parser",
+                                            tint = if (testModeEnabled) MaterialTheme.colorScheme.tertiary
+                                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -344,6 +385,9 @@ private fun MtkRescueApp(
                         0 -> MonitorScreen(
                             snapshot = snapshot,
                             telemetry = telemetry,
+                            stepper = stepper,
+                            daProtocolLabel = daProtocolLabel,
+                            storageLabel = storageLabel,
                             operationState = opState,
                             attemptSummary = attemptSummary,
                             frozenTransferNote = lastTransferDetail,
@@ -362,6 +406,7 @@ private fun MtkRescueApp(
                             targetConfig = telemetry.targetConfig,
                             authFile = authFile,
                             certFile = certFile,
+                            preloaderFile = preloaderFile,
                             bromPayloadFile = bromPayloadFile,
                             bromPayloadAddrHex = bromPayloadAddrHex,
                             xflashMap = xflashMap,
@@ -369,7 +414,11 @@ private fun MtkRescueApp(
                             onPickDa = onPickDa,
                             onPickAuth = onPickAuth,
                             onPickCert = onPickCert,
+                            onPickPreloader = onPickPreloader,
                             onPickPayload = onPickPayload,
+                            onClearDa = viewModel::clearDaFile,
+                            onClearAuth = viewModel::clearAuthFile,
+                            onClearPreloader = viewModel::clearPreloaderFile,
                             onSelectDaEntry = viewModel::selectDaEntry,
                             onUpdateDaParams = viewModel::updateDaParams,
                             onUpdatePayloadAddr = viewModel::updateBromPayloadAddr,
@@ -384,28 +433,53 @@ private fun MtkRescueApp(
                             onCancel = { viewModel.cancelActiveOperation(reason = "Cancelled from DA tab") },
                             onDismissStatus = viewModel::dismissOperationError
                         )
-                        2 -> FastbootScreen(
-                            state = fastbootState,
+                        2 -> FlashHubScreen(
+                            fastbootState = fastbootState,
+                            scatterState = scatterState,
+                            bootControlState = bootControlState,
                             deviceMode = snapshot.mode,
                             isConnected = snapshot.isConnected,
                             operationState = opState,
                             frozenTransferNote = lastTransferDetail,
                             onPickImage = onPickImage,
-                            onPickScatter = onPickScatter,
+                            onPickScatterFolder = onPickScatterFolder,
+                            onPickScatterFile = onPickScatterFile,
                             onSelectBasePartition = viewModel::setBasePartition,
                             onSelectSlot = viewModel::setSlotSuffix,
                             onCustomPartitionChange = viewModel::setCustomPartition,
                             onDataSafeModeChange = viewModel::setDataSafeMode,
                             onVbmetaToggle = viewModel::setVbmetaDisableVerityNote,
-                            onFlash = viewModel::requestFlashSelectedPartition,
+                            onFlashSingle = viewModel::requestFlashSelectedPartition,
                             onErasePartition = viewModel::requestErasePartition,
                             onReadGetvarAll = viewModel::readFastbootVars,
                             onRebootCommand = viewModel::rebootFastboot,
                             onToggleAdvanced = viewModel::setAdvancedUnlocked,
-                            onCancel = { viewModel.cancelActiveOperation(reason = "Cancelled from Fastboot tab") },
+                            onScatterModeChange = viewModel::setScatterMode,
+                            onFirmwareUpgradeToggle = viewModel::setFirmwareUpgradeUnlocked,
+                            onScatterFilterChange = viewModel::setScatterFilter,
+                            onScatterSearchChange = viewModel::setScatterSearch,
+                            onScatterTogglePartition = viewModel::toggleScatterPartition,
+                            onScatterSelectRecommended = viewModel::selectRecommendedScatter,
+                            onScatterClearSelection = viewModel::clearScatterSelection,
+                            onScatterReviewFlash = viewModel::requestScatterReview,
+                            onScatterDismissReview = viewModel::dismissScatterReview,
+                            onScatterConfirmFlash = viewModel::confirmScatterReviewAndFlash,
+                            onRefreshBootControl = viewModel::refreshBootControl,
+                            onSetSlotActive = viewModel::setSlotActive,
+                            onCancelOp = { viewModel.cancelActiveOperation(reason = "Cancelled from Flash tab") },
                             onDismissStatus = viewModel::dismissOperationError
                         )
-                        3 -> LogsScreen(
+                        3 -> TerminalScreen(
+                            snapshot = snapshot,
+                            lines = terminalLines,
+                            history = terminalHistory,
+                            operationState = opState,
+                            onExecuteCommand = viewModel::executeTerminalCommand,
+                            onInsertFileNote = viewModel::appendTerminalFileNote,
+                            onCancelRunning = { viewModel.cancelActiveOperation(reason = "Cancelled from Terminal") },
+                            onRescanUsb = viewModel::rescanUsb
+                        )
+                        4 -> LogsScreen(
                             entries = logs,
                             attemptEntries = attemptLogs,
                             attemptSummary = attemptSummary,
