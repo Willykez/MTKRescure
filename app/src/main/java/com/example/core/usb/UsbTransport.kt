@@ -166,25 +166,8 @@ class UsbTransport(
             }
             when (action) {
                 UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
-                    val attachMs = SystemClock.elapsedRealtime()
                     if (device != null) {
-                        val mode = detectMode(device)
-                        val isMtk = mode == DeviceMode.PRELOADER || mode == DeviceMode.BROM
-                        lastAttachElapsedMs.set(attachMs)
-                        lastAttachDeviceName = device.deviceName
-                        val epoch = attachEpoch.incrementAndGet()
-                        // Fresh attach supersedes any previous detach flag for a new session
-                        if (activeConnection == null) {
-                            detachedFlag.set(false)
-                        }
-                        logger.info(
-                            "USB",
-                            "Attached ${device.vendorId.toHex16()}:${device.productId.toHex16()} (${mode.label}) path=${device.deviceName}"
-                        )
-                        if (isMtk) {
-                            // Dispatch immediately BEFORE heavy UI snapshot work when armed
-                            onMtkDeviceAttached?.invoke(device, mode, attachMs, epoch)
-                        }
+                        notifyDeviceAttached(device, source = "BROADCAST")
                     }
                     scanDevices()
                 }
@@ -246,6 +229,44 @@ class UsbTransport(
                     scanDevices()
                 }
             }
+        }
+    }
+
+    fun notifyDeviceAttached(device: UsbDevice, source: String = "INTENT") {
+        val nowMs = SystemClock.elapsedRealtime()
+        val mode = detectMode(device)
+        val isMtk = mode == DeviceMode.PRELOADER || mode == DeviceMode.BROM
+        val prevMs = lastAttachElapsedMs.get()
+        val isDuplicateBurst = lastAttachDeviceName == device.deviceName &&
+            prevMs > 0L && (nowMs - prevMs) < 250L
+
+        if (isDuplicateBurst) {
+            if (isMtk && source == "INTENT" && hasPermission(device) && activeConnection == null) {
+                logger.info(
+                    "USB",
+                    "Attach INTENT confirmed auto-granted permission for ${device.vendorId.toHex16()}:${device.productId.toHex16()} (${mode.label})"
+                )
+                onMtkPermissionGranted?.invoke(device, mode, prevMs)
+                scanDevices()
+            }
+            return
+        }
+
+        lastAttachElapsedMs.set(nowMs)
+        lastAttachDeviceName = device.deviceName
+        val epoch = attachEpoch.incrementAndGet()
+        if (activeConnection == null) {
+            detachedFlag.set(false)
+        }
+        logger.info(
+            "USB",
+            "Attached [$source] ${device.vendorId.toHex16()}:${device.productId.toHex16()} (${mode.label}) path=${device.deviceName}"
+        )
+        if (isMtk) {
+            onMtkDeviceAttached?.invoke(device, mode, nowMs, epoch)
+        }
+        if (source == "INTENT") {
+            scanDevices()
         }
     }
 

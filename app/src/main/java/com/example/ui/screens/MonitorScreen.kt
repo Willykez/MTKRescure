@@ -57,7 +57,6 @@ import com.example.core.mtk.ParsedLogResult
 import com.example.core.usb.UsbDeviceSnapshot
 import com.example.ui.components.ConnectionStepperCard
 import com.example.ui.components.FinalAttemptBanner
-import com.example.ui.components.MonitorHeroCanvas
 import com.example.ui.components.OfflineTestBanner
 import com.example.ui.components.OperationStatusBanner
 import com.example.ui.components.ParsedLogPreviewCard
@@ -116,14 +115,6 @@ fun MonitorScreen(
             item {
                 OfflineTestBanner()
             }
-        }
-
-        // Top Glowing Hardware / SoC Hero Canvas
-        item {
-            MonitorHeroCanvas(
-                mode = snapshot.mode,
-                isConnected = snapshot.isConnected
-            )
         }
 
         // Connection Status Banner Card

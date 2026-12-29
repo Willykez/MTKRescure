@@ -281,7 +281,7 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         usbTransport.onMtkPermissionGranted = { device, mode, attachMs ->
-            if (_autoHandshakeArmed.value) {
+            if (_autoHandshakeArmed.value && activeJob?.isActive != true) {
                 armedWaitingPermissionFor = null
                 logger.info(
                     "ARM",
@@ -362,6 +362,10 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
                 "mode=${result.detectedMode?.label ?: "—"} hw=${result.hwCode?.toHex16() ?: "—"} " +
                 "cfg=${result.targetConfig?.raw?.toHex32() ?: "—"}"
         )
+    }
+
+    fun onUsbAttached(device: UsbDevice) {
+        usbTransport.notifyDeviceAttached(device, source = "INTENT")
     }
 
     fun rescanUsb() {
