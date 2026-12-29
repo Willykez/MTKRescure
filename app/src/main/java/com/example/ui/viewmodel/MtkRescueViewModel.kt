@@ -45,6 +45,16 @@ import com.example.core.mtk.ScatterParser
 import com.example.core.mtk.TargetConfig
 import com.example.core.mtk.XFlashCommandMap
 import com.example.core.mtk.XFlashProtocol
+import com.example.core.settings.AccentPreset
+import com.example.core.settings.AppAppearanceState
+import com.example.core.settings.AppPreferences
+import com.example.core.settings.CornerScale
+import com.example.core.settings.HandshakeTimeoutOption
+import com.example.core.settings.LayoutDensity
+import com.example.core.settings.MotionLevel
+import com.example.core.settings.NavBarStyle
+import com.example.core.settings.ThemeMode
+import com.example.core.settings.VisualSkin
 import com.example.core.storage.BrowserFileEntry
 import com.example.core.storage.FileMagicKind
 import com.example.core.storage.MagicDetection
@@ -211,7 +221,9 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
     private val _dangerLockModal = MutableStateFlow<DangerLockModalState?>(null)
     val dangerLockModal: StateFlow<DangerLockModalState?> = _dangerLockModal.asStateFlow()
 
-    private val _useDynamicColor = MutableStateFlow(prefs.getBoolean("dynamic_color", false))
+    val appPreferences = AppPreferences(app.applicationContext)
+    val appearanceState: StateFlow<AppAppearanceState> = appPreferences.state
+    private val _useDynamicColor = MutableStateFlow(appPreferences.state.value.useDynamicColor)
     val useDynamicColor: StateFlow<Boolean> = _useDynamicColor.asStateFlow()
 
     private val _operationState = MutableStateFlow<OperationState>(OperationState.Idle)
@@ -382,8 +394,34 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setDynamicColor(enabled: Boolean) {
         _useDynamicColor.value = enabled
-        prefs.edit().putBoolean("dynamic_color", enabled).apply()
-        logger.info("UI", "Dynamic Color ${if (enabled) "enabled" else "disabled (MtkRescue telemetry palette)"}.")
+        appPreferences.setDynamicColor(enabled)
+        logger.info("UI", "Dynamic Color ${if (enabled) "enabled" else "disabled (preset accent)"}.")
+    }
+
+    fun setThemeMode(mode: ThemeMode) = appPreferences.setThemeMode(mode)
+    fun setAccentPreset(preset: AccentPreset) = appPreferences.setAccentPreset(preset)
+    fun setVisualSkin(skin: VisualSkin) = appPreferences.setVisualSkin(skin)
+    fun setNavBarStyle(style: NavBarStyle) = appPreferences.setNavBarStyle(style)
+    fun setCornerScale(scale: CornerScale) = appPreferences.setCornerScale(scale)
+    fun setLayoutDensity(density: LayoutDensity) = appPreferences.setDensity(density)
+    fun setLogFontScaleSp(sp: Float) = appPreferences.setLogFontScaleSp(sp)
+    fun setMotionLevel(level: MotionLevel) = appPreferences.setMotionLevel(level)
+    fun setHapticsEnabled(enabled: Boolean) = appPreferences.setHapticsEnabled(enabled)
+    fun setHandshakeTimeout(option: HandshakeTimeoutOption) {
+        appPreferences.setHandshakeTimeout(option)
+        logger.info("UI", "Auto-handshake timeout set to ${option.label}.")
+    }
+
+    fun resetAppearanceDefaults() {
+        appPreferences.resetAppearanceDefaults()
+        _useDynamicColor.value = false
+        logger.info("UI", "Appearance settings reset to defaults.")
+    }
+
+    fun clearRecentFiles() {
+        StorageManagerHelper.clearRecentFiles(getApplication())
+        _recentFiles.value = emptyList()
+        logger.info("STORAGE", "Cleared recent files history.")
     }
 
     // --- Offline Log Parser Test Mode (opt-in, in-memory only) ---
@@ -615,7 +653,7 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
      * Fires immediately on ACTION_USB_DEVICE_ATTACHED or getDeviceList() detection for 0E8D:2000 / 0E8D:0003,
      * staying armed across bootloop re-attachments until success, timeout, or user Stop/Cancel.
      */
-    fun connectAndHandshake(armedTimeoutMs: Long = 60_000L) {
+    fun connectAndHandshake(armedTimeoutMs: Long = appearanceState.value.handshakeTimeout.timeoutMs) {
         val snap = usbSnapshot.value
         val existingMtk = usbTransport.findAttachedMtkDevice()
         if (existingMtk == null && (snap.mode == DeviceMode.FASTBOOT || snap.mode == DeviceMode.FASTBOOTD)) {

@@ -81,6 +81,7 @@ import com.example.core.model.LogLevel
 import com.example.ui.components.FinalAttemptBanner
 import com.example.ui.components.OfflineTestBanner
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalAppearanceTokens
 import com.example.ui.theme.LocalTelemetryColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -101,6 +102,7 @@ fun LogsScreen(
     modifier: Modifier = Modifier
 ) {
     val sem = LocalTelemetryColors.current
+    val tokens = LocalAppearanceTokens.current
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
@@ -108,7 +110,10 @@ fun LogsScreen(
     var selectedFilter by remember { mutableStateOf<LogLevel?>(null) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var wrapLines by rememberSaveable { mutableStateOf(true) }
-    var fontSizeSp by rememberSaveable { mutableFloatStateOf(11f) }
+    var fontSizeSp by rememberSaveable { mutableFloatStateOf(tokens.state.logFontScaleSp) }
+    LaunchedEffect(tokens.state.logFontScaleSp) {
+        fontSizeSp = tokens.state.logFontScaleSp
+    }
     // null = All Session, >0 = specific attemptId
     var selectedAttemptId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showAttemptMenu by remember { mutableStateOf(false) }
@@ -181,7 +186,12 @@ fun LogsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 14.dp, vertical = 6.dp),
+            .padding(
+                start = tokens.horizontalGutterDp,
+                end = tokens.horizontalGutterDp,
+                top = 6.dp,
+                bottom = 6.dp + tokens.extraBottomPadding
+            ),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         if (testModeEnabled) {

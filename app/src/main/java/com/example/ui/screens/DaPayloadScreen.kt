@@ -75,6 +75,7 @@ import com.example.ui.components.OperationStatusBanner
 import com.example.ui.components.TelemetryCard
 import com.example.ui.components.TelemetryKeyValue
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalAppearanceTokens
 import com.example.ui.theme.LocalTelemetryColors
 import com.example.ui.theme.MtkSendDaGradientBrush
 import com.example.ui.viewmodel.DaManualParams
@@ -132,10 +133,16 @@ fun DaPayloadScreen(
         unfocusedBorderColor = sem.cardBorder
     )
 
+    val tokens = LocalAppearanceTokens.current
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(
+            start = tokens.horizontalGutterDp,
+            end = tokens.horizontalGutterDp,
+            top = 10.dp,
+            bottom = 10.dp + tokens.extraBottomPadding
+        ),
+        verticalArrangement = Arrangement.spacedBy(tokens.sectionSpacingDp)
     ) {
         if (operationState !is OperationState.Idle) {
             item {

@@ -78,6 +78,7 @@ import com.example.ui.components.OperationStatusBanner
 import com.example.ui.components.TelemetryCard
 import com.example.ui.components.TelemetryKeyValue
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalAppearanceTokens
 import com.example.ui.theme.LocalTelemetryColors
 import com.example.ui.theme.MtkEmeraldActionBrush
 import com.example.ui.viewmodel.FastbootUiState
@@ -163,10 +164,17 @@ fun FastbootScreen(
     val maxDlLabel = maxDl?.let { formatByteSize(it) } ?: "—"
     val flashEnabled = state.pickedImage != null && (!state.dataSafeMode || !targetIsProtected)
 
+    val tokens = LocalAppearanceTokens.current
+    val bottomPad = 10.dp + tokens.extraBottomPadding
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        contentPadding = PaddingValues(
+            start = tokens.horizontalGutterDp,
+            end = tokens.horizontalGutterDp,
+            top = 10.dp,
+            bottom = bottomPad
+        ),
+        verticalArrangement = Arrangement.spacedBy(tokens.sectionSpacingDp)
     ) {
         // Show glowing circular gauge ONLY while actively transferring; otherwise compact live status header
         item {
@@ -950,9 +958,9 @@ private fun PartitionPillChip(
     onClick: () -> Unit
 ) {
     val sem = LocalTelemetryColors.current
-    val bg = if (selected) sem.blue else Color(0xFF1C273A)
-    val border = if (selected) sem.blue else sem.cardBorder
-    val fg = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
+    val bg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLowest
+    val border = if (selected) MaterialTheme.colorScheme.primary else sem.cardBorder
+    val fg = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
 
     Row(
         modifier = Modifier

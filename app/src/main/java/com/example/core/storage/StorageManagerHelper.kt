@@ -633,4 +633,9 @@ object StorageManagerHelper {
             emptyList()
         }
     }
+
+    fun clearRecentFiles(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().remove(KEY_RECENTS).apply()
+    }
 }

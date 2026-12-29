@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -54,6 +55,7 @@ import com.example.core.model.toHex32
 import com.example.core.mtk.ChipProfileRegistry
 import com.example.core.mtk.MtkDeviceTelemetry
 import com.example.core.mtk.ParsedLogResult
+import com.example.core.settings.VisualSkin
 import com.example.core.usb.UsbDeviceSnapshot
 import com.example.ui.components.ConnectionStepperCard
 import com.example.ui.components.FinalAttemptBanner
@@ -62,6 +64,7 @@ import com.example.ui.components.OperationStatusBanner
 import com.example.ui.components.ParsedLogPreviewCard
 import com.example.ui.components.TelemetryCard
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalAppearanceTokens
 import com.example.ui.theme.LocalTelemetryColors
 import com.example.ui.theme.MtkAmberActionBrush
 
@@ -88,6 +91,7 @@ fun MonitorScreen(
     modifier: Modifier = Modifier
 ) {
     val sem = LocalTelemetryColors.current
+    val tokens = LocalAppearanceTokens.current
     val isRunning = operationState is OperationState.Running || autoHandshakeArmed
     val isAttached = snapshot.mode != DeviceMode.DISCONNECTED
 
@@ -105,12 +109,23 @@ fun MonitorScreen(
         isAttached -> sem.warningContainer
         else -> MaterialTheme.colorScheme.surfaceContainer
     }
+    val topBreath = if (tokens.state.visualSkin == VisualSkin.ONE_UI_SPACIOUS) 14.dp else 10.dp
+    val bottomPad = 10.dp + tokens.extraBottomPadding
+    val hGutter = tokens.horizontalGutterDp
+    val vGap = tokens.sectionSpacingDp
 
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val isWide = maxWidth >= 600.dp
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = hGutter,
+                end = hGutter,
+                top = topBreath,
+                bottom = bottomPad
+            ),
+            verticalArrangement = Arrangement.spacedBy(vGap)
+        ) {
         if (testModeEnabled) {
             item {
                 OfflineTestBanner()
@@ -226,13 +241,30 @@ fun MonitorScreen(
             }
         }
 
-        // 4-Step Connection Pipeline Stepper
+        // 4-Step Connection Pipeline Stepper (adapts width naturally on wide screens)
         item {
-            ConnectionStepperCard(stepper = stepper)
+            if (isWide) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(vGap),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        ConnectionStepperCard(stepper = stepper)
+                    }
+                    if (testModeEnabled && parsedLogResult != null) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            ParsedLogPreviewCard(result = parsedLogResult)
+                        }
+                    }
+                }
+            } else {
+                ConnectionStepperCard(stepper = stepper)
+            }
         }
 
         // Optional Offline Parsed Result (strictly labeled PARSED FROM TEXT)
-        if (testModeEnabled && parsedLogResult != null) {
+        if (!isWide && testModeEnabled && parsedLogResult != null) {
             item {
                 ParsedLogPreviewCard(result = parsedLogResult)
             }
@@ -502,6 +534,7 @@ fun MonitorScreen(
         }
 
         item { Spacer(modifier = Modifier.height(6.dp)) }
+        }
     }
 }
 
@@ -580,16 +613,18 @@ private fun SecurityStatusTile(
     modifier: Modifier = Modifier
 ) {
     val sem = LocalTelemetryColors.current
-    val bg = if (active) sem.okContainer else Color(0xFF1C2637)
+    val tokens = LocalAppearanceTokens.current
+    val corner = (tokens.cardCornerDp - 4.dp).coerceAtLeast(6.dp)
+    val bg = if (active) sem.okContainer else MaterialTheme.colorScheme.surfaceContainerLowest
     val border = if (active) sem.ok.copy(alpha = 0.65f) else sem.cardBorder
     val fg = if (active) sem.ok else MaterialTheme.colorScheme.onSurfaceVariant
 
     Box(
         modifier = modifier
             .height(54.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(corner))
             .background(bg)
-            .border(1.dp, border, RoundedCornerShape(10.dp))
+            .border(1.dp, border, RoundedCornerShape(corner))
             .padding(horizontal = 6.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {

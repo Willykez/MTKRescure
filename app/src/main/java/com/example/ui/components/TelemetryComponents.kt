@@ -81,7 +81,9 @@ import com.example.core.model.formatByteSize
 import com.example.core.model.toHex16
 import com.example.core.model.toHex32
 import com.example.core.mtk.ParsedLogResult
+import com.example.core.settings.MotionLevel
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalAppearanceTokens
 import com.example.ui.theme.LocalTelemetryColors
 import com.example.ui.viewmodel.AuthPromptState
 import com.example.ui.viewmodel.PendingDaActionModal
@@ -98,50 +100,15 @@ fun TelemetryCard(
     trailing: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, borderColor),
-        tonalElevation = 1.dp
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            if (title != null || trailing != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        if (icon != null) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = null,
-                                tint = accentColor,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        if (title != null) {
-                            Text(
-                                text = title,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    if (trailing != null) trailing()
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-            }
-            content()
-        }
-    }
+    MtkSurfaceCard(
+        modifier = modifier,
+        title = title,
+        icon = icon,
+        accentColor = accentColor,
+        borderColor = borderColor,
+        trailing = trailing,
+        content = content
+    )
 }
 
 @Composable
@@ -151,6 +118,7 @@ fun ModeBadge(
     modifier: Modifier = Modifier
 ) {
     val sem = LocalTelemetryColors.current
+    val tokens = LocalAppearanceTokens.current
     val (bg, fg) = when (mode) {
         DeviceMode.BROM -> sem.bromContainer to sem.brom
         DeviceMode.PRELOADER -> sem.warningContainer to sem.warning
@@ -159,16 +127,22 @@ fun ModeBadge(
         DeviceMode.UNKNOWN_USB -> MaterialTheme.colorScheme.surfaceContainerHigh to MaterialTheme.colorScheme.onSurfaceVariant
         DeviceMode.DISCONNECTED -> MaterialTheme.colorScheme.surfaceContainerHigh to MaterialTheme.colorScheme.onSurfaceVariant
     }
-    val animBg by animateColorAsState(bg, label = "mode_bg")
-    val animFg by animateColorAsState(fg, label = "mode_fg")
+    val allowMotion = tokens.state.motionLevel == MotionLevel.FULL
+    val animBg by animateColorAsState(bg, animationSpec = tween(if (allowMotion) 220 else 0), label = "mode_bg")
+    val animFg by animateColorAsState(fg, animationSpec = tween(if (allowMotion) 220 else 0), label = "mode_fg")
 
-    val pulse = rememberInfiniteTransition(label = "pulse")
-    val dotAlpha by pulse.animateFloat(
-        initialValue = 1f,
-        targetValue = 0.25f,
-        animationSpec = infiniteRepeatable(tween(800), RepeatMode.Reverse),
-        label = "dot_alpha"
-    )
+    val dotAlpha = if (allowMotion && mode != DeviceMode.DISCONNECTED && isConnected) {
+        val pulse = rememberInfiniteTransition(label = "pulse")
+        val a by pulse.animateFloat(
+            initialValue = 1f,
+            targetValue = 0.25f,
+            animationSpec = infiniteRepeatable(tween(800), RepeatMode.Reverse),
+            label = "dot_alpha"
+        )
+        a
+    } else {
+        1f
+    }
 
     Row(
         modifier = modifier
@@ -182,7 +156,7 @@ fun ModeBadge(
         Box(
             modifier = Modifier
                 .size(7.dp)
-                .alpha(if (mode != DeviceMode.DISCONNECTED && isConnected) dotAlpha else 1f)
+                .alpha(dotAlpha)
                 .clip(CircleShape)
                 .background(animFg)
         )

@@ -1,21 +1,46 @@
 package com.example.ui.theme
 
+import android.app.Activity
 import android.os.Build
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import com.example.core.settings.AccentPreset
+import com.example.core.settings.AppAppearanceState
+import com.example.core.settings.MotionLevel
+import com.example.core.settings.ThemeMode
+import com.example.core.settings.VisualSkin
 
-// Exact MtkRescue Slate / Navy Telemetry Palette
+// Canonical Telemetry Palette (Dark Slate / Navy defaults)
 val MtkBgTop = Color(0xFF090F1A)
 val MtkBgBottom = Color(0xFF0D1522)
 val MtkCardSurface = Color(0xFF141E2E)
@@ -98,69 +123,380 @@ data class TelemetrySemanticColors(
     val cardBorder: Color = MtkCardBorder,
     val bottomBarBg: Color = MtkBottomBarSurface,
     val bottomBarDivider: Color = MtkBottomBarDivider,
-    val mutedText: Color = MtkTextMuted
+    val mutedText: Color = MtkTextMuted,
+    val isDark: Boolean = true,
+    val glassHighlight: Color = Color(0x28FFFFFF),
+    val bgTop: Color = MtkBgTop,
+    val bgBottom: Color = MtkBgBottom
+)
+
+@Immutable
+data class AppearanceRuntimeTokens(
+    val state: AppAppearanceState = AppAppearanceState(),
+    val isDark: Boolean = true,
+    val cardCornerDp: Dp = 14.dp,
+    val cardPaddingDp: Dp = 14.dp,
+    val sectionSpacingDp: Dp = 11.dp,
+    val horizontalGutterDp: Dp = 14.dp,
+    val extraBottomPadding: Dp = 0.dp
 )
 
 val LocalTelemetryColors = staticCompositionLocalOf { TelemetrySemanticColors() }
+val LocalAppearanceTokens = staticCompositionLocalOf { AppearanceRuntimeTokens() }
 
-private val MtkDarkColorScheme = darkColorScheme(
-    primary = MtkPrimaryBlue,
-    onPrimary = Color.White,
-    primaryContainer = MtkPrimaryBlueContainer,
-    onPrimaryContainer = Color(0xFFDBEAFE),
-    secondary = MtkAmber,
-    onSecondary = Color(0xFF1C1300),
-    secondaryContainer = MtkAmberContainer,
-    onSecondaryContainer = MtkAmber,
-    tertiary = MtkTeal,
-    onTertiary = Color(0xFF04221B),
-    tertiaryContainer = MtkEmeraldContainer,
-    onTertiaryContainer = MtkTeal,
-    error = MtkRed,
-    onError = Color.White,
-    errorContainer = MtkRedContainer,
-    onErrorContainer = Color(0xFFFECACA),
-    background = MtkBgTop,
-    onBackground = MtkTextPrimary,
-    surface = MtkBgBottom,
-    onSurface = MtkTextPrimary,
-    surfaceVariant = MtkCardSurface,
-    onSurfaceVariant = MtkTextSecondary,
-    surfaceContainerLowest = MtkTerminalBg,
-    surfaceContainerLow = MtkBottomBarSurface,
-    surfaceContainer = MtkCardSurface,
-    surfaceContainerHigh = MtkCardSurfaceHigh,
-    surfaceContainerHighest = MtkSlateSurface,
-    outline = MtkCardBorder,
-    outlineVariant = Color(0xFF1E2B3E)
-)
+private fun buildDarkColorScheme(
+    accent: Color,
+    secondaryAccent: Color,
+    amoled: Boolean
+): ColorScheme {
+    val bgTop = if (amoled) Color(0xFF000000) else MtkBgTop
+    val bgBottom = if (amoled) Color(0xFF020408) else MtkBgBottom
+    val card = if (amoled) Color(0xFF0B0F16) else MtkCardSurface
+    val cardHigh = if (amoled) Color(0xFF141B26) else MtkCardSurfaceHigh
+    val console = if (amoled) Color(0xFF04060A) else MtkTerminalBg
+    val border = if (amoled) Color(0xFF1F2A3A) else MtkCardBorder
+    val accentContainer = accent.copy(alpha = if (amoled) 0.24f else 0.18f)
+    return darkColorScheme(
+        primary = accent,
+        onPrimary = if (accent.luminance() > 0.5f) Color(0xFF08101C) else Color.White,
+        primaryContainer = accentContainer,
+        onPrimaryContainer = Color(0xFFEFF6FF),
+        secondary = secondaryAccent,
+        onSecondary = Color(0xFF0B111C),
+        secondaryContainer = MtkAmberContainer,
+        onSecondaryContainer = MtkAmber,
+        tertiary = MtkTeal,
+        onTertiary = Color(0xFF04221B),
+        tertiaryContainer = MtkEmeraldContainer,
+        onTertiaryContainer = MtkTeal,
+        error = MtkRed,
+        onError = Color.White,
+        errorContainer = MtkRedContainer,
+        onErrorContainer = Color(0xFFFECACA),
+        background = bgTop,
+        onBackground = MtkTextPrimary,
+        surface = bgBottom,
+        onSurface = MtkTextPrimary,
+        surfaceVariant = card,
+        onSurfaceVariant = MtkTextSecondary,
+        surfaceContainerLowest = console,
+        surfaceContainerLow = if (amoled) Color(0xFF06090F) else MtkBottomBarSurface,
+        surfaceContainer = card,
+        surfaceContainerHigh = cardHigh,
+        surfaceContainerHighest = if (amoled) Color(0xFF1C2636) else MtkSlateSurface,
+        outline = border,
+        outlineVariant = if (amoled) Color(0xFF161F2D) else Color(0xFF1E2B3E)
+    )
+}
 
-val MtkShapes = Shapes(
-    extraSmall = RoundedCornerShape(6.dp),
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(14.dp),
-    large = RoundedCornerShape(18.dp),
-    extraLarge = RoundedCornerShape(24.dp)
-)
+private fun buildLightColorScheme(
+    accent: Color,
+    secondaryAccent: Color
+): ColorScheme {
+    val bgTop = Color(0xFFF4F7FB)
+    val bgBottom = Color(0xFFEBF0F7)
+    val card = Color(0xFFFFFFFF)
+    val cardHigh = Color(0xFFF1F5FA)
+    val border = Color(0xFFD5DFEC)
+    val primaryDark = darkenForLightBg(accent)
+    return lightColorScheme(
+        primary = primaryDark,
+        onPrimary = Color.White,
+        primaryContainer = primaryDark.copy(alpha = 0.14f),
+        onPrimaryContainer = primaryDark,
+        secondary = darkenForLightBg(secondaryAccent),
+        onSecondary = Color.White,
+        secondaryContainer = Color(0xFFFEF3C7),
+        onSecondaryContainer = Color(0xFF92400E),
+        tertiary = Color(0xFF059669),
+        onTertiary = Color.White,
+        tertiaryContainer = Color(0xFFD1FAE5),
+        onTertiaryContainer = Color(0xFF065F46),
+        error = Color(0xFFDC2626),
+        onError = Color.White,
+        errorContainer = Color(0xFFFEE2E2),
+        onErrorContainer = Color(0xFF991B1B),
+        background = bgTop,
+        onBackground = Color(0xFF0F172A),
+        surface = bgBottom,
+        onSurface = Color(0xFF0F172A),
+        surfaceVariant = cardHigh,
+        onSurfaceVariant = Color(0xFF475569),
+        surfaceContainerLowest = Color(0xFFE8EEF6),
+        surfaceContainerLow = Color(0xFFF8FAFD),
+        surfaceContainer = card,
+        surfaceContainerHigh = cardHigh,
+        surfaceContainerHighest = Color(0xFFE2E8F0),
+        outline = border,
+        outlineVariant = Color(0xFFE2E8F0)
+    )
+}
+
+private fun darkenForLightBg(color: Color): Color {
+    return if (color.luminance() > 0.45f) {
+        Color(
+            red = (color.red * 0.68f).coerceIn(0f, 1f),
+            green = (color.green * 0.68f).coerceIn(0f, 1f),
+            blue = (color.blue * 0.68f).coerceIn(0f, 1f),
+            alpha = 1f
+        )
+    } else {
+        color
+    }
+}
+
+private fun buildSemanticColors(
+    isDark: Boolean,
+    amoled: Boolean,
+    primaryAccent: Color,
+    secondaryAccent: Color
+): TelemetrySemanticColors {
+    return if (isDark) {
+        TelemetrySemanticColors(
+            ok = MtkEmerald,
+            okTeal = MtkTeal,
+            okContainer = if (amoled) Color(0xFF071F19) else MtkEmeraldContainer,
+            warning = MtkAmber,
+            warningDeep = MtkAmberDeep,
+            warningContainer = if (amoled) Color(0xFF241705) else MtkAmberContainer,
+            danger = MtkRed,
+            dangerContainer = if (amoled) Color(0xFF260C10) else MtkRedContainer,
+            cancel = MtkAmber,
+            cancelContainer = if (amoled) Color(0xFF241705) else MtkAmberContainer,
+            authBlocked = Color(0xFFFB923C),
+            authBlockedContainer = if (amoled) Color(0xFF261408) else Color(0xFF341E0E),
+            brom = MtkBromCyan,
+            bromContainer = if (amoled) Color(0xFF071C26) else MtkBromContainer,
+            blue = primaryAccent,
+            indigo = secondaryAccent,
+            blueContainer = primaryAccent.copy(alpha = if (amoled) 0.24f else 0.18f),
+            slateButton = if (amoled) Color(0xFF141C28) else MtkSlateSurface,
+            consoleBg = if (amoled) Color(0xFF04060A) else MtkTerminalBg,
+            cardBorder = if (amoled) Color(0xFF1F2A3A) else MtkCardBorder,
+            bottomBarBg = if (amoled) Color(0xFF06090F) else MtkBottomBarSurface,
+            bottomBarDivider = if (amoled) Color(0xFF161F2D) else MtkBottomBarDivider,
+            mutedText = MtkTextMuted,
+            isDark = true,
+            glassHighlight = Color(0x2EFFFFFF),
+            bgTop = if (amoled) Color.Black else MtkBgTop,
+            bgBottom = if (amoled) Color(0xFF03060B) else MtkBgBottom
+        )
+    } else {
+        // High-contrast WCAG-safe semantic colors on Light backgrounds
+        val accentLight = darkenForLightBg(primaryAccent)
+        val indigoLight = darkenForLightBg(secondaryAccent)
+        TelemetrySemanticColors(
+            ok = Color(0xFF059669),
+            okTeal = Color(0xFF0D9488),
+            okContainer = Color(0xFFD1FAE5),
+            warning = Color(0xFFB45309),
+            warningDeep = Color(0xFF92400E),
+            warningContainer = Color(0xFFFEF3C7),
+            danger = Color(0xFFDC2626),
+            dangerContainer = Color(0xFFFEE2E2),
+            cancel = Color(0xFFB45309),
+            cancelContainer = Color(0xFFFEF3C7),
+            authBlocked = Color(0xFFC2410C),
+            authBlockedContainer = Color(0xFFFFEDD5),
+            brom = Color(0xFF0284C7),
+            bromContainer = Color(0xFFE0F2FE),
+            blue = accentLight,
+            indigo = indigoLight,
+            blueContainer = accentLight.copy(alpha = 0.14f),
+            slateButton = Color(0xFFE2E8F0),
+            consoleBg = Color(0xFF0F172A), // Keep logs/terminal razor sharp dark or legible? Keep light tint for light mode!
+            cardBorder = Color(0xFFD5DFEC),
+            bottomBarBg = Color(0xFFFFFFFF),
+            bottomBarDivider = Color(0xFFE2E8F0),
+            mutedText = Color(0xFF64748B),
+            isDark = false,
+            glassHighlight = Color(0xB8FFFFFF),
+            bgTop = Color(0xFFF4F7FB),
+            bgBottom = Color(0xFFE8EFF8)
+        )
+    }
+}
+
+private fun buildLightConsoleSafeSemantics(base: TelemetrySemanticColors): TelemetrySemanticColors {
+    return base.copy(consoleBg = Color(0xFFEDF2F8))
+}
 
 @Composable
 fun MtkRescueTheme(
-    useDynamicColor: Boolean = false,
+    appearance: AppAppearanceState = AppAppearanceState(),
+    extraBottomPadding: Dp = 0.dp,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = if (useDynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        dynamicDarkColorScheme(LocalContext.current)
-    } else {
-        MtkDarkColorScheme
+    val systemDark = isSystemInDarkTheme()
+    val isDark = when (appearance.themeMode) {
+        ThemeMode.SYSTEM -> systemDark
+        ThemeMode.DARK, ThemeMode.AMOLED_BLACK -> true
+        ThemeMode.LIGHT -> false
+    }
+    val isAmoled = appearance.themeMode == ThemeMode.AMOLED_BLACK
+    val context = LocalContext.current
+    val supportsDynamic = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+    val baseScheme = when {
+        appearance.useDynamicColor && supportsDynamic && isDark -> {
+            val dyn = dynamicDarkColorScheme(context)
+            if (isAmoled) {
+                dyn.copy(
+                    background = Color.Black,
+                    surface = Color(0xFF03060B),
+                    surfaceContainerLowest = Color(0xFF04060A),
+                    surfaceContainerLow = Color(0xFF06090F),
+                    surfaceContainer = Color(0xFF0B0F16),
+                    surfaceContainerHigh = Color(0xFF141B26)
+                )
+            } else dyn
+        }
+        appearance.useDynamicColor && supportsDynamic && !isDark -> {
+            dynamicLightColorScheme(context)
+        }
+        isDark -> buildDarkColorScheme(
+            accent = appearance.accentPreset.color,
+            secondaryAccent = appearance.accentPreset.secondaryColor,
+            amoled = isAmoled
+        )
+        else -> buildLightColorScheme(
+            accent = appearance.accentPreset.color,
+            secondaryAccent = appearance.accentPreset.secondaryColor
+        )
     }
 
-    val semantics = TelemetrySemanticColors()
-    CompositionLocalProvider(LocalTelemetryColors provides semantics) {
+    val effectiveAccent = if (appearance.useDynamicColor && supportsDynamic) {
+        baseScheme.primary
+    } else {
+        appearance.accentPreset.color
+    }
+    val effectiveSecondary = if (appearance.useDynamicColor && supportsDynamic) {
+        baseScheme.tertiary
+    } else {
+        appearance.accentPreset.secondaryColor
+    }
+
+    val rawSemantics = buildSemanticColors(
+        isDark = isDark,
+        amoled = isAmoled,
+        primaryAccent = effectiveAccent,
+        secondaryAccent = effectiveSecondary
+    )
+    val semantics = if (isDark) rawSemantics else buildLightConsoleSafeSemantics(rawSemantics)
+
+    val cornerDp = appearance.cornerScale.radiusDp.dp
+    val shapes = Shapes(
+        extraSmall = RoundedCornerShape((appearance.cornerScale.radiusDp * 0.45f).coerceAtLeast(4f).dp),
+        small = RoundedCornerShape((appearance.cornerScale.radiusDp * 0.72f).coerceAtLeast(6f).dp),
+        medium = RoundedCornerShape(cornerDp),
+        large = RoundedCornerShape((appearance.cornerScale.radiusDp + 4f).coerceAtMost(28f).dp),
+        extraLarge = RoundedCornerShape((appearance.cornerScale.radiusDp + 10f).coerceAtMost(32f).dp)
+    )
+
+    val runtimeTokens = AppearanceRuntimeTokens(
+        state = appearance,
+        isDark = isDark,
+        cardCornerDp = cornerDp,
+        cardPaddingDp = appearance.density.cardPaddingDp.dp,
+        sectionSpacingDp = appearance.density.sectionSpacingDp.dp,
+        horizontalGutterDp = appearance.density.horizontalGutterDp.dp,
+        extraBottomPadding = extraBottomPadding
+    )
+
+    // Keep status & navigation bar icons crisp in both Light and Dark/AMOLED themes
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !isDark
+            controller.isAppearanceLightNavigationBars = !isDark
+        }
+    }
+
+    CompositionLocalProvider(
+        LocalTelemetryColors provides semantics,
+        LocalAppearanceTokens provides runtimeTokens
+    ) {
         MaterialTheme(
-            colorScheme = colorScheme,
+            colorScheme = baseScheme,
             typography = MtkTypography,
-            shapes = MtkShapes,
+            shapes = shapes,
             content = content
         )
+    }
+}
+
+/**
+ * Skin-aware app root backdrop.
+ * For TRANSLUCENT_GLASS, renders subtle ambient radial orbs behind razor-sharp UI content.
+ * Decorative orb blur is applied ONLY on API 31+ (RenderEffect); API < 31 uses clean alpha gradients.
+ */
+@Composable
+fun MtkThemeBackdrop(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val sem = LocalTelemetryColors.current
+    val tokens = LocalAppearanceTokens.current
+    val animate = tokens.state.motionLevel == MotionLevel.FULL
+    val topColor by animateColorAsState(
+        targetValue = if (tokens.state.useDynamicColor) MaterialTheme.colorScheme.background else sem.bgTop,
+        animationSpec = tween(if (animate) 280 else 0),
+        label = "bg_top"
+    )
+    val bottomColor by animateColorAsState(
+        targetValue = if (tokens.state.useDynamicColor) MaterialTheme.colorScheme.surface else sem.bgBottom,
+        animationSpec = tween(if (animate) 280 else 0),
+        label = "bg_bottom"
+    )
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Brush.verticalGradient(listOf(topColor, bottomColor)))
+    ) {
+        if (tokens.state.visualSkin == VisualSkin.TRANSLUCENT_GLASS) {
+            val orbModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Modifier
+                    .fillMaxSize()
+                    .blur(64.dp)
+            } else {
+                Modifier.fillMaxSize()
+            }
+            val accent = MaterialTheme.colorScheme.primary
+            val orbAlpha = if (sem.isDark) 0.22f else 0.16f
+            val tealAlpha = if (sem.isDark) 0.16f else 0.12f
+            Canvas(modifier = orbModifier) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(accent.copy(alpha = orbAlpha), Color.Transparent),
+                        center = Offset(size.width * 0.15f, size.height * 0.12f),
+                        radius = size.maxDimension * 0.42f
+                    ),
+                    radius = size.maxDimension * 0.42f,
+                    center = Offset(size.width * 0.15f, size.height * 0.12f)
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(sem.okTeal.copy(alpha = tealAlpha), Color.Transparent),
+                        center = Offset(size.width * 0.88f, size.height * 0.42f),
+                        radius = size.maxDimension * 0.36f
+                    ),
+                    radius = size.maxDimension * 0.36f,
+                    center = Offset(size.width * 0.88f, size.height * 0.42f)
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(sem.indigo.copy(alpha = orbAlpha * 0.85f), Color.Transparent),
+                        center = Offset(size.width * 0.25f, size.height * 0.85f),
+                        radius = size.maxDimension * 0.38f
+                    ),
+                    radius = size.maxDimension * 0.38f,
+                    center = Offset(size.width * 0.25f, size.height * 0.85f)
+                )
+            }
+        }
+        content()
     }
 }

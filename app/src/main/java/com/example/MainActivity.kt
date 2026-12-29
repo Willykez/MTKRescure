@@ -11,16 +11,29 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.content.IntentCompat
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Description
@@ -47,12 +60,14 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,8 +75,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -70,6 +90,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.model.OperationState
+import com.example.core.settings.AppAppearanceState
+import com.example.core.settings.MotionLevel
+import com.example.core.settings.NavBarStyle
+import com.example.core.settings.VisualSkin
 import com.example.core.storage.BrowserFileEntry
 import com.example.core.storage.FileFilterKind
 import com.example.core.storage.StorageManagerHelper
@@ -79,15 +103,15 @@ import com.example.ui.components.InAppFileBrowserSheet
 import com.example.ui.components.ModeBadge
 import com.example.ui.components.PreFlashConfirmDialog
 import com.example.ui.components.ProtectedPartitionDialog
-import com.example.ui.components.SettingsBottomSheet
 import com.example.ui.screens.DaPayloadScreen
 import com.example.ui.screens.FlashHubScreen
 import com.example.ui.screens.LogsScreen
 import com.example.ui.screens.MonitorScreen
+import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TerminalScreen
 import com.example.ui.theme.LocalTelemetryColors
-import com.example.ui.theme.MtkAppBackgroundBrush
 import com.example.ui.theme.MtkRescueTheme
+import com.example.ui.theme.MtkThemeBackdrop
 import com.example.ui.viewmodel.ConnectionStepperMapper
 import com.example.ui.viewmodel.DaActionType
 import com.example.ui.viewmodel.FileBrowserTarget
@@ -200,12 +224,11 @@ class MainActivity : ComponentActivity() {
             handleUsbAttachIntent(intent)
         }
         setContent {
-            val useDynamicColor by viewModel.useDynamicColor.collectAsStateWithLifecycle()
-            MtkRescueTheme(useDynamicColor = useDynamicColor) {
+            val appearance by viewModel.appearanceState.collectAsStateWithLifecycle()
+            MtkRescueTheme(appearance = appearance) {
                 MtkRescueApp(
                     viewModel = viewModel,
-                    useDynamicColor = useDynamicColor,
-                    onToggleDynamicColor = { viewModel.setDynamicColor(!useDynamicColor) },
+                    appearance = appearance,
                     onPickDa = { pickDaLauncher.launch(arrayOf("*/*")) },
                     onPickAuth = { pickAuthLauncher.launch(arrayOf("*/*")) },
                     onPickCert = { pickCertLauncher.launch(arrayOf("*/*")) },
@@ -236,8 +259,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun MtkRescueApp(
     viewModel: MtkRescueViewModel,
-    useDynamicColor: Boolean,
-    onToggleDynamicColor: () -> Unit,
+    appearance: AppAppearanceState,
     onPickDa: () -> Unit,
     onPickAuth: () -> Unit,
     onPickCert: () -> Unit,
@@ -251,12 +273,15 @@ private fun MtkRescueApp(
     onExportLogs: () -> Unit
 ) {
     val sem = LocalTelemetryColors.current
+    val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
     val tabs = AppNavTab.entries
     var selectedTab by rememberSaveable { mutableStateOf(AppNavTab.MONITOR) }
-    var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
+    var showSettingsScreen by rememberSaveable { mutableStateOf(false) }
     var showDaInfoDialog by rememberSaveable { mutableStateOf(false) }
     var autoScrollLogs by rememberSaveable { mutableStateOf(true) }
     var insertedTerminalToken by remember { mutableStateOf<String?>(null) }
+    var floatingNavHeightDp by remember { mutableStateOf(88.dp) }
 
     val snapshot by viewModel.usbSnapshot.collectAsStateWithLifecycle()
     val telemetry by viewModel.mtkTelemetry.collectAsStateWithLifecycle()
@@ -312,152 +337,178 @@ private fun MtkRescueApp(
         }
     }
 
-    val rootBackgroundModifier = if (useDynamicColor) {
-        Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-    } else {
-        Modifier
-            .fillMaxSize()
-            .background(MtkAppBackgroundBrush)
+    // Subtle haptics on USB attach and operation error/cancel completion
+    LaunchedEffect(snapshot.mode) {
+        if (appearance.hapticsEnabled && snapshot.mode != com.example.core.model.DeviceMode.DISCONNECTED) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+    LaunchedEffect(opState) {
+        if (appearance.hapticsEnabled && (opState is OperationState.Failed || opState is OperationState.Success)) {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
     }
 
-    Box(modifier = rootBackgroundModifier) {
-        Scaffold(
-            containerColor = Color.Transparent,
-            topBar = {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = Color.Transparent,
-                        scrolledContainerColor = sem.bottomBarBg.copy(alpha = 0.92f)
-                    ),
-                    title = {
-                        Text(
-                            text = stringResource(selectedTab.titleRes),
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = MaterialTheme.colorScheme.onBackground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    actions = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            modifier = Modifier.padding(end = 2.dp)
-                        ) {
-                            ModeBadge(mode = snapshot.mode, isConnected = snapshot.isConnected)
-                            when (selectedTab) {
-                                AppNavTab.DA_FILES -> {
-                                    IconButton(
-                                        onClick = { showDaInfoDialog = true },
-                                        modifier = Modifier.testTag("open_da_info_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Info,
-                                            contentDescription = "DA and Signing Information",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(20.dp)
-                                        )
+    val isFloatingNav = appearance.navBarStyle == NavBarStyle.FLOATING_PILL
+    val isGlass = appearance.visualSkin == VisualSkin.TRANSLUCENT_GLASS
+    val allowMotion = appearance.motionLevel == MotionLevel.FULL
+
+    MtkRescueTheme(
+        appearance = appearance,
+        extraBottomPadding = if (isFloatingNav) floatingNavHeightDp else 0.dp
+    ) {
+    MtkThemeBackdrop {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Scaffold(
+                containerColor = Color.Transparent,
+                topBar = {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = Color.Transparent,
+                            scrolledContainerColor = sem.bottomBarBg.copy(alpha = if (isGlass) 0.72f else 0.94f)
+                        ),
+                        title = {
+                            Text(
+                                text = stringResource(selectedTab.titleRes),
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        actions = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier.padding(end = 2.dp)
+                            ) {
+                                ModeBadge(mode = snapshot.mode, isConnected = snapshot.isConnected)
+                                when (selectedTab) {
+                                    AppNavTab.DA_FILES -> {
+                                        IconButton(
+                                            onClick = { showDaInfoDialog = true },
+                                            modifier = Modifier.testTag("open_da_info_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Info,
+                                                contentDescription = "DA and Signing Information",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
                                     }
+                                    AppNavTab.LOGS -> {
+                                        IconButton(
+                                            onClick = { autoScrollLogs = !autoScrollLogs },
+                                            modifier = Modifier.testTag("toggle_log_autoscroll_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (autoScrollLogs) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                                contentDescription = if (autoScrollLogs) "Pause log auto-scroll" else "Resume log auto-scroll",
+                                                tint = if (autoScrollLogs) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = viewModel::clearLogs,
+                                            modifier = Modifier.testTag("clear_logs_topbar_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DeleteSweep,
+                                                contentDescription = "Clear live logs",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                    else -> Unit
                                 }
-                                AppNavTab.LOGS -> {
-                                    IconButton(
-                                        onClick = { autoScrollLogs = !autoScrollLogs },
-                                        modifier = Modifier.testTag("toggle_log_autoscroll_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = if (autoScrollLogs) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                            contentDescription = if (autoScrollLogs) "Pause log auto-scroll" else "Resume log auto-scroll",
-                                            tint = if (autoScrollLogs) MaterialTheme.colorScheme.onSurface else sem.blue,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = viewModel::clearLogs,
-                                        modifier = Modifier.testTag("clear_logs_topbar_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.DeleteSweep,
-                                            contentDescription = "Clear live logs",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
+                                IconButton(
+                                    onClick = {
+                                        if (appearance.hapticsEnabled) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                        showSettingsScreen = true
+                                    },
+                                    modifier = Modifier.testTag("open_settings_sheet_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Settings,
+                                        contentDescription = "Open Settings & Appearance",
+                                        tint = if (testModeEnabled) sem.warning
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
-                                else -> {
-                                    IconButton(
-                                        onClick = { showSettingsSheet = true },
-                                        modifier = Modifier.testTag("open_settings_sheet_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Settings,
-                                            contentDescription = "Open Settings & Offline Log Parser",
-                                            tint = if (testModeEnabled) MaterialTheme.colorScheme.tertiary
-                                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
+                            }
+                        }
+                    )
+                },
+                bottomBar = {
+                    if (!isFloatingNav) {
+                        Column {
+                            HorizontalDivider(
+                                thickness = 1.dp,
+                                color = sem.bottomBarDivider
+                            )
+                            NavigationBar(
+                                windowInsets = WindowInsets.navigationBars,
+                                containerColor = sem.bottomBarBg.copy(alpha = if (isGlass) 0.78f else 1f),
+                                tonalElevation = 0.dp
+                            ) {
+                                tabs.forEach { tab ->
+                                    val active = selectedTab == tab
+                                    val labelText = stringResource(tab.labelRes)
+                                    NavigationBarItem(
+                                        selected = active,
+                                        onClick = {
+                                            if (selectedTab != tab && appearance.hapticsEnabled) {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                            selectedTab = tab
+                                        },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                        ),
+                                        icon = {
+                                            Icon(
+                                                imageVector = if (active) tab.activeIcon else tab.inactiveIcon,
+                                                contentDescription = labelText
+                                            )
+                                        },
+                                        label = {
+                                            Text(
+                                                text = labelText,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
+                                        modifier = Modifier.testTag(tab.tag)
+                                    )
                                 }
                             }
                         }
                     }
-                )
-            },
-            bottomBar = {
-                Column {
-                    HorizontalDivider(
-                        thickness = 1.dp,
-                        color = sem.bottomBarDivider
-                    )
-                    NavigationBar(
-                        windowInsets = WindowInsets.navigationBars,
-                        containerColor = sem.bottomBarBg,
-                        tonalElevation = 0.dp
-                    ) {
-                        tabs.forEach { tab ->
-                            val active = selectedTab == tab
-                            val labelText = stringResource(tab.labelRes)
-                            NavigationBarItem(
-                                selected = active,
-                                onClick = { selectedTab = tab },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = sem.blue,
-                                    selectedTextColor = sem.blue,
-                                    indicatorColor = sem.blueContainer,
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                ),
-                                icon = {
-                                    Icon(
-                                        imageVector = if (active) tab.activeIcon else tab.inactiveIcon,
-                                        contentDescription = labelText
-                                    )
-                                },
-                                label = {
-                                    Text(
-                                        text = labelText,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
-                                modifier = Modifier.testTag(tab.tag)
-                            )
-                        }
-                    }
                 }
-            }
-        ) { innerPadding ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-            ) {
-                Crossfade(targetState = selectedTab, label = "tab_crossfade") { tab ->
-                    when (tab) {
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    Crossfade(
+                        targetState = selectedTab,
+                        animationSpec = tween(if (allowMotion) 180 else 0),
+                        label = "tab_crossfade"
+                    ) { tab ->
+                        when (tab) {
                         AppNavTab.MONITOR -> MonitorScreen(
                             snapshot = snapshot,
                             telemetry = telemetry,
@@ -583,6 +634,120 @@ private fun MtkRescueApp(
                 }
             }
         }
+
+            // Floating Pill Navigation Bar (with dynamic height measurement so content clears it cleanly)
+            if (isFloatingNav) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .onSizeChanged { sz ->
+                            val measured = with(density) { sz.height.toDp() }
+                            floatingNavHeightDp = measured + 14.dp
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(30.dp),
+                        color = sem.bottomBarBg.copy(alpha = if (isGlass) 0.78f else 0.96f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isGlass) sem.glassHighlight else sem.cardBorder
+                        ),
+                        shadowElevation = if (sem.isDark) 8.dp else 10.dp,
+                        modifier = Modifier
+                            .widthIn(max = 560.dp)
+                            .fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            tabs.forEach { tab ->
+                                val active = selectedTab == tab
+                                val labelText = stringResource(tab.labelRes)
+                                Surface(
+                                    shape = RoundedCornerShape(22.dp),
+                                    color = if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(52.dp)
+                                        .clip(RoundedCornerShape(22.dp))
+                                        .clickable {
+                                            if (selectedTab != tab && appearance.hapticsEnabled) {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                            selectedTab = tab
+                                        }
+                                        .testTag(tab.tag)
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center,
+                                        modifier = Modifier.padding(horizontal = 2.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (active) tab.activeIcon else tab.inactiveIcon,
+                                            contentDescription = labelText,
+                                            tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Text(
+                                            text = labelText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    }
+
+    AnimatedVisibility(
+        visible = showSettingsScreen,
+        enter = if (allowMotion) fadeIn(tween(180)) + slideInVertically { it / 12 } else fadeIn(tween(0)),
+        exit = if (allowMotion) fadeOut(tween(150)) + slideOutVertically { it / 12 } else fadeOut(tween(0))
+    ) {
+        SettingsScreen(
+            appearance = appearance,
+            hasAllFilesAccess = hasAllFilesAccess,
+            recentFilesCount = recentFiles.size,
+            testModeEnabled = testModeEnabled,
+            pastedLogInput = pastedLogInput,
+            parsedLogResult = parsedLogResult,
+            onThemeModeChange = viewModel::setThemeMode,
+            onDynamicColorChange = viewModel::setDynamicColor,
+            onAccentPresetChange = viewModel::setAccentPreset,
+            onVisualSkinChange = viewModel::setVisualSkin,
+            onNavBarStyleChange = viewModel::setNavBarStyle,
+            onCornerScaleChange = viewModel::setCornerScale,
+            onDensityChange = viewModel::setLayoutDensity,
+            onLogFontScaleChange = viewModel::setLogFontScaleSp,
+            onMotionLevelChange = viewModel::setMotionLevel,
+            onHapticsEnabledChange = viewModel::setHapticsEnabled,
+            onHandshakeTimeoutChange = viewModel::setHandshakeTimeout,
+            onRequestAllFilesAccess = onRequestAllFilesAccess,
+            onClearRecentFiles = viewModel::clearRecentFiles,
+            onToggleTestMode = viewModel::setTestModeEnabled,
+            onPastedLogChange = viewModel::updatePastedLogInput,
+            onLoadSampleLog = viewModel::loadSampleLogFormat,
+            onParseLog = viewModel::parsePastedLog,
+            onResetAppearanceDefaults = viewModel::resetAppearanceDefaults,
+            onClose = { showSettingsScreen = false }
+        )
     }
 
     if (showDaInfoDialog) {
@@ -639,19 +804,7 @@ private fun MtkRescueApp(
         onDismiss = viewModel::dismissPreFlashModal
     )
 
-    SettingsBottomSheet(
-        visible = showSettingsSheet,
-        useDynamicColor = useDynamicColor,
-        testModeEnabled = testModeEnabled,
-        pastedLogInput = pastedLogInput,
-        parsedLogResult = parsedLogResult,
-        onToggleDynamicColor = onToggleDynamicColor,
-        onToggleTestMode = viewModel::setTestModeEnabled,
-        onPastedLogChange = viewModel::updatePastedLogInput,
-        onLoadSampleLog = viewModel::loadSampleLogFormat,
-        onParseLog = viewModel::parsePastedLog,
-        onDismiss = { showSettingsSheet = false }
-    )
+
 
     val browserFilter = when (fileBrowserTarget) {
         FileBrowserTarget.DA_BIN -> FileFilterKind.BIN

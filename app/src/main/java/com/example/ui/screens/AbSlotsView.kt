@@ -51,6 +51,7 @@ import com.example.core.model.OperationState
 import com.example.ui.components.OperationStatusBanner
 import com.example.ui.components.TelemetryCard
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalAppearanceTokens
 import com.example.ui.theme.LocalTelemetryColors
 
 @Composable
@@ -69,10 +70,16 @@ fun AbSlotsView(
     val inFastboot = deviceMode == DeviceMode.FASTBOOT || deviceMode == DeviceMode.FASTBOOTD
     var subTab by remember { mutableIntStateOf(0) } // 0=Status, 1=A/B Slot, 2=Security
 
+    val tokens = LocalAppearanceTokens.current
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(
+            start = tokens.horizontalGutterDp,
+            end = tokens.horizontalGutterDp,
+            top = 8.dp,
+            bottom = 8.dp + tokens.extraBottomPadding
+        ),
+        verticalArrangement = Arrangement.spacedBy(tokens.sectionSpacingDp)
     ) {
         if (operationState !is OperationState.Idle) {
             item {

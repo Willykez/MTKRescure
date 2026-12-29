@@ -70,6 +70,7 @@ import com.example.core.mtk.ScatterPartition
 import com.example.ui.components.OperationStatusBanner
 import com.example.ui.components.TelemetryCard
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalAppearanceTokens
 import com.example.ui.theme.LocalTelemetryColors
 import com.example.ui.theme.MtkEmeraldActionBrush
 import com.example.ui.viewmodel.ScatterUiState
@@ -99,11 +100,17 @@ fun ScatterToolView(
     val sem = LocalTelemetryColors.current
     val isRunning = operationState is OperationState.Running
 
+    val tokens = LocalAppearanceTokens.current
     Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 92.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            contentPadding = PaddingValues(
+                start = tokens.horizontalGutterDp,
+                end = tokens.horizontalGutterDp,
+                top = 8.dp,
+                bottom = 92.dp + tokens.extraBottomPadding
+            ),
+            verticalArrangement = Arrangement.spacedBy(tokens.sectionSpacingDp)
         ) {
             if (operationState !is OperationState.Idle) {
                 item {
@@ -463,7 +470,8 @@ fun ScatterToolView(
             Surface(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .padding(bottom = tokens.extraBottomPadding),
                 color = sem.bottomBarBg,
                 border = BorderStroke(1.dp, sem.bottomBarDivider),
                 shadowElevation = 6.dp

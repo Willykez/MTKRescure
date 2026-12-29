@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -81,6 +82,7 @@ import com.example.core.model.formatByteSize
 import com.example.core.usb.UsbDeviceSnapshot
 import com.example.ui.components.TelemetryCard
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalAppearanceTokens
 import com.example.ui.theme.LocalTelemetryColors
 import kotlinx.coroutines.launch
 
@@ -176,10 +178,17 @@ fun TerminalScreen(
         (lower.startsWith("boot") || lower.startsWith("flash")) && attachedFiles.isEmpty()
     }
 
+    val tokens = LocalAppearanceTokens.current
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 14.dp, vertical = 6.dp),
+            .imePadding()
+            .padding(
+                start = tokens.horizontalGutterDp,
+                end = tokens.horizontalGutterDp,
+                top = 6.dp,
+                bottom = 6.dp + tokens.extraBottomPadding
+            ),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         // Header: segmented [DEVICE | TERMINAL] + clickable transport pill + rescan icon
@@ -613,8 +622,8 @@ fun TerminalScreen(
                                 Text(
                                     text = line.text,
                                     fontFamily = JetBrainsMonoFontFamily,
-                                    fontSize = 11.5.sp,
-                                    lineHeight = 16.sp,
+                                    fontSize = tokens.state.logFontScaleSp.sp,
+                                    lineHeight = (tokens.state.logFontScaleSp + 4.5f).sp,
                                     color = lineColor
                                 )
                             }
