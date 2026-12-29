@@ -1,0 +1,783 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Cancel
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.core.model.OperationState
+import com.example.core.model.formatByteSize
+import com.example.core.model.toHex16
+import com.example.core.model.toHex32
+import com.example.core.mtk.DaInspectionResult
+import com.example.core.mtk.TargetConfig
+import com.example.core.mtk.XFlashCommandMap
+import com.example.ui.components.DaHeroBanner
+import com.example.ui.components.OperationStatusBanner
+import com.example.ui.components.TelemetryCard
+import com.example.ui.components.TelemetryKeyValue
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalTelemetryColors
+import com.example.ui.theme.MtkSendDaGradientBrush
+import com.example.ui.viewmodel.DaManualParams
+import com.example.ui.viewmodel.PickedFile
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun DaPayloadScreen(
+    daInspection: DaInspectionResult?,
+    daParams: DaManualParams,
+    targetConfig: TargetConfig?,
+    authFile: PickedFile?,
+    certFile: PickedFile?,
+    bromPayloadFile: PickedFile?,
+    bromPayloadAddrHex: String,
+    xflashMap: XFlashCommandMap,
+    operationState: OperationState,
+    onPickDa: () -> Unit,
+    onPickAuth: () -> Unit,
+    onPickCert: () -> Unit,
+    onPickPayload: () -> Unit,
+    onSelectDaEntry: (Int) -> Unit,
+    onUpdateDaParams: ((DaManualParams) -> DaManualParams) -> Unit,
+    onUpdatePayloadAddr: (String) -> Unit,
+    onSendDa: () -> Unit,
+    onJumpDa: () -> Unit,
+    onSendAuth: () -> Unit,
+    onSendCert: () -> Unit,
+    onUploadPayload: () -> Unit,
+    onImportXFlashJson: (String) -> Result<XFlashCommandMap>,
+    onExportXFlashJson: () -> String,
+    onResetXFlashMap: () -> Unit,
+    onCancel: () -> Unit,
+    onDismissStatus: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val sem = LocalTelemetryColors.current
+    val isRunning = operationState is OperationState.Running
+    var selectedSegment by remember { mutableIntStateOf(0) } // 0=MTK DA, 1=Auth, 2=Custom
+    var showAdvanced by remember { mutableStateOf(false) }
+    var showHexDump by remember { mutableStateOf(false) }
+    var showXFlashDialog by remember { mutableStateOf(false) }
+    var xflashJsonDraft by remember { mutableStateOf("") }
+    var xflashError by remember { mutableStateOf<String?>(null) }
+
+    val textFieldColors = OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = sem.consoleBg,
+        unfocusedContainerColor = sem.consoleBg,
+        focusedBorderColor = sem.blue,
+        unfocusedBorderColor = sem.cardBorder
+    )
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (operationState !is OperationState.Idle) {
+            item {
+                OperationStatusBanner(
+                    state = operationState,
+                    onCancel = onCancel,
+                    onDismiss = onDismissStatus
+                )
+            }
+        }
+
+        // Top Purple-Indigo Gradient Hero Banner
+        item {
+            DaHeroBanner()
+        }
+
+        // 3-Way Segmented Pill Control: [ MTK DA ] [ Auth ] [ Custom ]
+        item {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = sem.bottomBarBg,
+                border = BorderStroke(1.dp, sem.cardBorder)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    DaSegmentPill(
+                        label = "MTK DA",
+                        icon = Icons.Rounded.Memory,
+                        selected = selectedSegment == 0,
+                        onClick = { selectedSegment = 0 },
+                        modifier = Modifier.weight(1f)
+                    )
+                    DaSegmentPill(
+                        label = "Auth",
+                        icon = Icons.Rounded.Key,
+                        selected = selectedSegment == 1,
+                        onClick = { selectedSegment = 1 },
+                        modifier = Modifier.weight(1f)
+                    )
+                    DaSegmentPill(
+                        label = "Custom",
+                        icon = Icons.Rounded.Link,
+                        selected = selectedSegment == 2,
+                        onClick = {
+                            selectedSegment = 2
+                            showAdvanced = true
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // Download Agent (DA) Card
+        item {
+            TelemetryCard(
+                title = "Download Agent (DA)",
+                borderColor = if (selectedSegment == 0) sem.blue.copy(alpha = 0.75f) else sem.cardBorder
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Description,
+                        contentDescription = null,
+                        tint = if (daInspection != null) sem.blue else sem.mutedText,
+                        modifier = Modifier.size(30.dp)
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = daInspection?.fileName ?: "No DA file loaded",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (daInspection != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = daInspection?.let {
+                                "${it.format.label} • ${formatByteSize(it.fileSize)}"
+                            } ?: "Pick a real .bin DA via SAF",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onPickDa,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, sem.cardBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = sem.slateButton,
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier.testTag("pick_da_button")
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Select File", maxLines = 1)
+                    }
+                }
+
+                daInspection?.warning?.let { warn ->
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = sem.warningContainer,
+                        border = BorderStroke(1.dp, sem.warning.copy(alpha = 0.5f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = sem.warning, modifier = Modifier.size(16.dp))
+                            Text(warn, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                        }
+                    }
+                }
+
+                if (daInspection != null && daInspection.entries.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text("Detected DA Entries", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        daInspection.entries.take(6).forEach { entry ->
+                            val selected = daParams.selectedEntryIndex == entry.index
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onSelectDaEntry(entry.index) },
+                                color = if (selected) sem.blueContainer else sem.consoleBg,
+                                border = BorderStroke(1.dp, if (selected) sem.blue else sem.cardBorder)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Entry #${entry.index} • HW ${entry.hwCode.toHex16()}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (entry.valid) sem.ok else sem.warning
+                                        )
+                                        Text(
+                                            text = "off=${entry.regionOffset.toHex32()} len=${entry.regionLength}B addr=${entry.loadAddress.toHex32()}",
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Text(
+                                        text = if (entry.valid) "VALID" else "MANUAL",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (entry.valid) sem.ok else sem.warning
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Authentication File (.auth) Card
+        item {
+            TelemetryCard(
+                title = "Authentication File (.auth)",
+                borderColor = if (selectedSegment == 1) sem.blue.copy(alpha = 0.75f) else sem.cardBorder
+            ) {
+                Text(
+                    text = "Required for DAA/SLA devices",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onPickAuth)
+                        .testTag("pick_auth_button"),
+                    shape = RoundedCornerShape(10.dp),
+                    color = sem.consoleBg,
+                    border = BorderStroke(1.dp, sem.cardBorder)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = authFile?.let { "${it.name} (${formatByteSize(it.size)})" }
+                                ?: "No .auth loaded (Optional / Vendor DA)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (authFile != null) sem.okTeal else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ExpandMore,
+                            contentDescription = "Select .auth file",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                if (authFile != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onSendAuth,
+                        enabled = !isRunning,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, sem.cardBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("send_auth_button")
+                    ) {
+                        Text(stringResource(R.string.action_send_auth))
+                    }
+                }
+            }
+        }
+
+        // Manual Overrides Card (side-by-side Load Address & Signature Len)
+        item {
+            TelemetryCard(
+                title = "Manual Overrides",
+                borderColor = if (selectedSegment == 2) sem.blue.copy(alpha = 0.75f) else sem.cardBorder
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Load Address:",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 4.dp)
+                        )
+                        OutlinedTextField(
+                            value = daParams.loadAddressHex,
+                            onValueChange = { v -> onUpdateDaParams { it.copy(loadAddressHex = v) } },
+                            singleLine = true,
+                            colors = textFieldColors,
+                            shape = RoundedCornerShape(10.dp),
+                            textStyle = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Signature Len:",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 4.dp)
+                        )
+                        OutlinedTextField(
+                            value = daParams.sigLenText,
+                            onValueChange = { v -> onUpdateDaParams { it.copy(sigLenText = v) } },
+                            singleLine = true,
+                            colors = textFieldColors,
+                            shape = RoundedCornerShape(10.dp),
+                            textStyle = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                // Expandable advanced DA1/DA2 offset, Cert, BROM payload, Header Hex, XFlash Map
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { showAdvanced = !showAdvanced }
+                        .padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "DA1/DA2 Offset, Cert, Payload & XFlash Map",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = sem.blue
+                    )
+                    Icon(
+                        imageVector = if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = "Toggle advanced DA overrides",
+                        tint = sem.blue,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                AnimatedVisibility(visible = showAdvanced) {
+                    Column(
+                        modifier = Modifier.padding(top = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedTextField(
+                                value = daParams.offsetHex,
+                                onValueChange = { v -> onUpdateDaParams { it.copy(offsetHex = v) } },
+                                label = { Text("DA1 Offset (hex)") },
+                                singleLine = true,
+                                colors = textFieldColors,
+                                textStyle = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = daParams.lengthText,
+                                onValueChange = { v -> onUpdateDaParams { it.copy(lengthText = v) } },
+                                label = { Text("Slice Len (B)") },
+                                singleLine = true,
+                                colors = textFieldColors,
+                                textStyle = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        // Cert picker
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = onPickCert,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("pick_cert_button")
+                            ) {
+                                Text(certFile?.name ?: "Pick cert", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = onSendCert,
+                                enabled = !isRunning && certFile != null,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("send_cert_button")
+                            ) {
+                                Text(stringResource(R.string.action_send_cert))
+                            }
+                        }
+
+                        // BROM Payload (.bin)
+                        OutlinedTextField(
+                            value = bromPayloadAddrHex,
+                            onValueChange = onUpdatePayloadAddr,
+                            label = { Text("BROM Payload Address") },
+                            singleLine = true,
+                            colors = textFieldColors,
+                            textStyle = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = onPickPayload,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("pick_payload_button")
+                            ) {
+                                Text(bromPayloadFile?.name ?: "Payload .bin", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = onUploadPayload,
+                                enabled = !isRunning && bromPayloadFile != null,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("upload_payload_button")
+                            ) {
+                                Text("Upload")
+                            }
+                        }
+
+                        // Header Hex Preview toggle
+                        if (daInspection != null) {
+                            TextButton(
+                                onClick = { showHexDump = !showHexDump },
+                                modifier = Modifier.testTag("toggle_da_hexdump_button")
+                            ) {
+                                Text(if (showHexDump) "Hide 0x100 Header Hex" else "Show 0x100 Header Hex")
+                            }
+                            AnimatedVisibility(visible = showHexDump) {
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = sem.consoleBg,
+                                    border = BorderStroke(1.dp, sem.cardBorder)
+                                ) {
+                                    Text(
+                                        text = daInspection.headerHexPreview,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 10.sp,
+                                        lineHeight = 14.sp,
+                                        color = sem.brom,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // XFlash Command Map JSON
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = sem.consoleBg,
+                            border = BorderStroke(1.dp, sem.cardBorder)
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Text("XFlash Command Map (0xFEEEEEEF)", style = MaterialTheme.typography.labelMedium, color = sem.brom)
+                                Spacer(modifier = Modifier.height(4.dp))
+                                TelemetryKeyValue("WRITE_DATA", xflashMap.writeData.toHex32(), valueColor = sem.ok)
+                                TelemetryKeyValue("SYNC / READ", "${xflashMap.sync?.toHex32() ?: "UNSET"} / ${xflashMap.readData?.toHex32() ?: "UNSET"}")
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = {
+                                            xflashJsonDraft = onExportXFlashJson()
+                                            xflashError = null
+                                            showXFlashDialog = true
+                                        },
+                                        label = { Text("Import / Export JSON") },
+                                        modifier = Modifier.testTag("edit_xflash_json_chip")
+                                    )
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = onResetXFlashMap,
+                                        label = { Text("Reset Defaults") },
+                                        modifier = Modifier.testTag("reset_xflash_map_chip")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Primary SEND DA TO DEVICE (Blue-to-Indigo gradient) + Secondary JUMP DA
+        item {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (isRunning) {
+                    Button(
+                        onClick = onCancel,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = sem.warningContainer,
+                            contentColor = sem.warning
+                        ),
+                        border = BorderStroke(1.dp, sem.warning.copy(alpha = 0.7f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("da_stop_cancel_button")
+                    ) {
+                        Icon(Icons.Rounded.Cancel, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("STOP / CANCEL TRANSFER", fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MtkSendDaGradientBrush)
+                    ) {
+                        Button(
+                            onClick = onSendDa,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.Transparent,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("send_da_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "SEND DA TO DEVICE",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onJumpDa,
+                    enabled = !isRunning,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, sem.cardBorder),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        contentColor = MaterialTheme.colorScheme.onSurface
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("jump_da_button")
+                ) {
+                    Text(
+                        text = "JUMP DA",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                // Dynamic bottom amber warning pill when DAA bit is set
+                if (targetConfig?.daaEnabled == true) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = sem.warningContainer,
+                        border = BorderStroke(1.dp, sem.warning.copy(alpha = 0.6f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                tint = sem.warning,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "DAA active — Signed DA required for Preloader upload",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = sem.warning
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item { Spacer(modifier = Modifier.height(6.dp)) }
+    }
+
+    if (showXFlashDialog) {
+        AlertDialog(
+            onDismissRequest = { showXFlashDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            title = { Text("XFlash Command Map JSON") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Paste verified opcodes from mtkclient xflash_lib.py. Leave unknown opcodes null to prevent blind commands.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = xflashJsonDraft,
+                        onValueChange = {
+                            xflashJsonDraft = it
+                            xflashError = null
+                        },
+                        minLines = 8,
+                        maxLines = 12,
+                        colors = textFieldColors,
+                        textStyle = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 11.sp
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("xflash_json_input")
+                    )
+                    xflashError?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = sem.danger)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onImportXFlashJson(xflashJsonDraft).fold(
+                            onSuccess = { showXFlashDialog = false },
+                            onFailure = { xflashError = it.message ?: "Invalid JSON" }
+                        )
+                    },
+                    modifier = Modifier.testTag("save_xflash_json_button")
+                ) {
+                    Text("Save Map")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showXFlashDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun DaSegmentPill(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val sem = LocalTelemetryColors.current
+    val bg = if (selected) sem.blue else Color.Transparent
+    val fg = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        modifier = modifier
+            .height(42.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+        Spacer(modifier = Modifier.width(5.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            fontSize = 12.sp,
+            color = fg,
+            maxLines = 1
+        )
+    }
+}

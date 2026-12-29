@@ -1,0 +1,6 @@
+{
+  "name": "MtkRescue",
+  "description": "Hardware USB diagnostic and rescue console for MediaTek BROM, Preloader, DA inspection, XFlash, and Fastboot flashing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

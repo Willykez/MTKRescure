@@ -1,0 +1,492 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Monitor
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Monitor
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.components.AuthRequiredDialog
+import com.example.ui.components.DaActionAuthDialog
+import com.example.ui.components.PreFlashConfirmDialog
+import com.example.ui.components.ProtectedPartitionDialog
+import com.example.ui.components.SettingsBottomSheet
+import com.example.ui.screens.DaPayloadScreen
+import com.example.ui.screens.FastbootScreen
+import com.example.ui.screens.LogsScreen
+import com.example.ui.screens.MonitorScreen
+import com.example.ui.theme.LocalTelemetryColors
+import com.example.ui.theme.MtkAppBackgroundBrush
+import com.example.ui.theme.MtkRescueTheme
+import com.example.ui.viewmodel.DaActionType
+import com.example.ui.viewmodel.MtkRescueViewModel
+
+private data class NavTab(
+    val labelRes: Int,
+    val activeIcon: ImageVector,
+    val inactiveIcon: ImageVector,
+    val tag: String
+)
+
+class MainActivity : ComponentActivity() {
+    private val viewModel: MtkRescueViewModel by viewModels()
+
+    private val pickDaLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { viewModel.onDaFilePicked(it) }
+    }
+
+    private val pickAuthLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { viewModel.onAuthFilePicked(it) }
+    }
+
+    private val pickCertLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { viewModel.onCertFilePicked(it) }
+    }
+
+    private val pickPayloadLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { viewModel.onBromPayloadPicked(it) }
+    }
+
+    private val pickImageLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { viewModel.onImagePicked(it) }
+    }
+
+    private val pickScatterLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { viewModel.onScatterPicked(it) }
+    }
+
+    private val exportLogsLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        uri?.let { viewModel.writeLogsToUri(it) }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        viewModel.onStart()
+    }
+
+    override fun onStop() {
+        viewModel.onStop()
+        super.onStop()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            val useDynamicColor by viewModel.useDynamicColor.collectAsStateWithLifecycle()
+            MtkRescueTheme(useDynamicColor = useDynamicColor) {
+                MtkRescueApp(
+                    viewModel = viewModel,
+                    useDynamicColor = useDynamicColor,
+                    onToggleDynamicColor = { viewModel.setDynamicColor(!useDynamicColor) },
+                    onPickDa = { pickDaLauncher.launch(arrayOf("*/*")) },
+                    onPickAuth = { pickAuthLauncher.launch(arrayOf("*/*")) },
+                    onPickCert = { pickCertLauncher.launch(arrayOf("*/*")) },
+                    onPickPayload = { pickPayloadLauncher.launch(arrayOf("*/*")) },
+                    onPickImage = { pickImageLauncher.launch(arrayOf("*/*")) },
+                    onPickScatter = { pickScatterLauncher.launch(arrayOf("text/*", "application/xml", "*/*")) },
+                    onExportLogs = { exportLogsLauncher.launch("mtk_rescue_log.txt") }
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MtkRescueApp(
+    viewModel: MtkRescueViewModel,
+    useDynamicColor: Boolean,
+    onToggleDynamicColor: () -> Unit,
+    onPickDa: () -> Unit,
+    onPickAuth: () -> Unit,
+    onPickCert: () -> Unit,
+    onPickPayload: () -> Unit,
+    onPickImage: () -> Unit,
+    onPickScatter: () -> Unit,
+    onExportLogs: () -> Unit
+) {
+    val sem = LocalTelemetryColors.current
+    val tabs = listOf(
+        NavTab(R.string.nav_monitor, Icons.Rounded.Monitor, Icons.Outlined.Monitor, "tab_monitor"),
+        NavTab(R.string.nav_da_payload, Icons.Rounded.Memory, Icons.Outlined.Memory, "tab_da"),
+        NavTab(R.string.nav_fastboot, Icons.Rounded.Bolt, Icons.Outlined.Bolt, "tab_fastboot"),
+        NavTab(R.string.nav_logs, Icons.Rounded.Description, Icons.Outlined.Description, "tab_logs")
+    )
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
+    var showDaInfoDialog by rememberSaveable { mutableStateOf(false) }
+    var autoScrollLogs by rememberSaveable { mutableStateOf(true) }
+
+    val snapshot by viewModel.usbSnapshot.collectAsStateWithLifecycle()
+    val telemetry by viewModel.mtkTelemetry.collectAsStateWithLifecycle()
+    val opState by viewModel.operationState.collectAsStateWithLifecycle()
+    val attemptSummary by viewModel.attemptSummary.collectAsStateWithLifecycle()
+    val lastTransferDetail by viewModel.lastTransferDetail.collectAsStateWithLifecycle()
+    val daInspection by viewModel.daInspection.collectAsStateWithLifecycle()
+    val daParams by viewModel.daParams.collectAsStateWithLifecycle()
+    val authFile by viewModel.authFile.collectAsStateWithLifecycle()
+    val certFile by viewModel.certFile.collectAsStateWithLifecycle()
+    val bromPayloadFile by viewModel.bromPayloadFile.collectAsStateWithLifecycle()
+    val bromPayloadAddrHex by viewModel.bromPayloadAddrHex.collectAsStateWithLifecycle()
+    val xflashMap by viewModel.xflashMap.collectAsStateWithLifecycle()
+    val fastbootState by viewModel.fastbootState.collectAsStateWithLifecycle()
+    val logs by viewModel.logs.collectAsStateWithLifecycle()
+    val attemptLogs by viewModel.attemptLogs.collectAsStateWithLifecycle()
+    val pendingDaAction by viewModel.pendingDaAction.collectAsStateWithLifecycle()
+    val authPrompt by viewModel.authPrompt.collectAsStateWithLifecycle()
+    val protectedModal by viewModel.protectedModal.collectAsStateWithLifecycle()
+    val preFlashModal by viewModel.preFlashModal.collectAsStateWithLifecycle()
+    val testModeEnabled by viewModel.testModeEnabled.collectAsStateWithLifecycle()
+    val pastedLogInput by viewModel.pastedLogInput.collectAsStateWithLifecycle()
+    val parsedLogResult by viewModel.parsedLogResult.collectAsStateWithLifecycle()
+
+    val titles = listOf(
+        stringResource(R.string.title_usb_telemetry),
+        stringResource(R.string.title_da_payload),
+        stringResource(R.string.title_fastboot_flash),
+        stringResource(R.string.title_event_logs)
+    )
+
+    val rootBackgroundModifier = if (useDynamicColor) {
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    } else {
+        Modifier
+            .fillMaxSize()
+            .background(MtkAppBackgroundBrush)
+    }
+
+    Box(modifier = rootBackgroundModifier) {
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.Transparent,
+                        scrolledContainerColor = sem.bottomBarBg.copy(alpha = 0.92f)
+                    ),
+                    title = {
+                        Text(
+                            text = titles[selectedTab],
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    actions = {
+                        when (selectedTab) {
+                            1 -> {
+                                IconButton(
+                                    onClick = { showDaInfoDialog = true },
+                                    modifier = Modifier.testTag("open_da_info_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Info,
+                                        contentDescription = "DA and Signing Information",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                            3 -> {
+                                IconButton(
+                                    onClick = { autoScrollLogs = !autoScrollLogs },
+                                    modifier = Modifier.testTag("toggle_log_autoscroll_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (autoScrollLogs) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = if (autoScrollLogs) "Pause log auto-scroll" else "Resume log auto-scroll",
+                                        tint = if (autoScrollLogs) MaterialTheme.colorScheme.onSurface else sem.blue,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = viewModel::clearLogs,
+                                    modifier = Modifier.testTag("clear_logs_topbar_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteSweep,
+                                        contentDescription = "Clear live logs",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                            else -> {
+                                IconButton(
+                                    onClick = { showSettingsSheet = true },
+                                    modifier = Modifier.testTag("open_settings_sheet_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Settings,
+                                        contentDescription = "Open Settings & Offline Log Parser",
+                                        tint = if (testModeEnabled) MaterialTheme.colorScheme.tertiary
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                )
+            },
+            bottomBar = {
+                Column {
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = sem.bottomBarDivider
+                    )
+                    NavigationBar(
+                        windowInsets = WindowInsets.navigationBars,
+                        containerColor = sem.bottomBarBg,
+                        tonalElevation = 0.dp
+                    ) {
+                        tabs.forEachIndexed { index, tab ->
+                            val active = selectedTab == index
+                            val labelText = stringResource(tab.labelRes)
+                            NavigationBarItem(
+                                selected = active,
+                                onClick = { selectedTab = index },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = sem.blue,
+                                    selectedTextColor = sem.blue,
+                                    indicatorColor = sem.blueContainer,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
+                                icon = {
+                                    Icon(
+                                        imageVector = if (active) tab.activeIcon else tab.inactiveIcon,
+                                        contentDescription = labelText
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = labelText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                modifier = Modifier.testTag(tab.tag)
+                            )
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                Crossfade(targetState = selectedTab, label = "tab_crossfade") { tabIndex ->
+                    when (tabIndex) {
+                        0 -> MonitorScreen(
+                            snapshot = snapshot,
+                            telemetry = telemetry,
+                            operationState = opState,
+                            attemptSummary = attemptSummary,
+                            frozenTransferNote = lastTransferDetail,
+                            testModeEnabled = testModeEnabled,
+                            parsedLogResult = parsedLogResult,
+                            onConnectHandshake = viewModel::connectAndHandshake,
+                            onProbePreloader = viewModel::probePreloaderToFastboot,
+                            onCancel = { viewModel.cancelActiveOperation(reason = "Cancelled from Monitor") },
+                            onDisconnect = viewModel::disconnectUsb,
+                            onRescan = viewModel::rescanUsb,
+                            onDismissStatus = viewModel::dismissOperationError
+                        )
+                        1 -> DaPayloadScreen(
+                            daInspection = daInspection,
+                            daParams = daParams,
+                            targetConfig = telemetry.targetConfig,
+                            authFile = authFile,
+                            certFile = certFile,
+                            bromPayloadFile = bromPayloadFile,
+                            bromPayloadAddrHex = bromPayloadAddrHex,
+                            xflashMap = xflashMap,
+                            operationState = opState,
+                            onPickDa = onPickDa,
+                            onPickAuth = onPickAuth,
+                            onPickCert = onPickCert,
+                            onPickPayload = onPickPayload,
+                            onSelectDaEntry = viewModel::selectDaEntry,
+                            onUpdateDaParams = viewModel::updateDaParams,
+                            onUpdatePayloadAddr = viewModel::updateBromPayloadAddr,
+                            onSendDa = { viewModel.requestDaAction(DaActionType.SEND_DA) },
+                            onJumpDa = { viewModel.requestDaAction(DaActionType.JUMP_DA) },
+                            onSendAuth = { viewModel.requestDaAction(DaActionType.SEND_AUTH) },
+                            onSendCert = { viewModel.requestDaAction(DaActionType.SEND_CERT) },
+                            onUploadPayload = viewModel::executeUploadBromPayload,
+                            onImportXFlashJson = viewModel::importXFlashJson,
+                            onExportXFlashJson = viewModel::exportXFlashJson,
+                            onResetXFlashMap = viewModel::resetXFlashMap,
+                            onCancel = { viewModel.cancelActiveOperation(reason = "Cancelled from DA tab") },
+                            onDismissStatus = viewModel::dismissOperationError
+                        )
+                        2 -> FastbootScreen(
+                            state = fastbootState,
+                            deviceMode = snapshot.mode,
+                            isConnected = snapshot.isConnected,
+                            operationState = opState,
+                            frozenTransferNote = lastTransferDetail,
+                            onPickImage = onPickImage,
+                            onPickScatter = onPickScatter,
+                            onSelectBasePartition = viewModel::setBasePartition,
+                            onSelectSlot = viewModel::setSlotSuffix,
+                            onCustomPartitionChange = viewModel::setCustomPartition,
+                            onDataSafeModeChange = viewModel::setDataSafeMode,
+                            onVbmetaToggle = viewModel::setVbmetaDisableVerityNote,
+                            onFlash = viewModel::requestFlashSelectedPartition,
+                            onErasePartition = viewModel::requestErasePartition,
+                            onReadGetvarAll = viewModel::readFastbootVars,
+                            onRebootCommand = viewModel::rebootFastboot,
+                            onToggleAdvanced = viewModel::setAdvancedUnlocked,
+                            onCancel = { viewModel.cancelActiveOperation(reason = "Cancelled from Fastboot tab") },
+                            onDismissStatus = viewModel::dismissOperationError
+                        )
+                        3 -> LogsScreen(
+                            entries = logs,
+                            attemptEntries = attemptLogs,
+                            attemptSummary = attemptSummary,
+                            frozenTransferNote = lastTransferDetail,
+                            testModeEnabled = testModeEnabled,
+                            autoScrollEnabled = autoScrollLogs,
+                            exportTextProvider = viewModel::exportFullLogText,
+                            exportAttemptReportProvider = viewModel::exportAttemptReportText,
+                            onExportLogs = onExportLogs
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showDaInfoDialog) {
+        AlertDialog(
+            onDismissRequest = { showDaInfoDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            title = {
+                Text(
+                    text = "External DA & Signing Info",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                )
+            },
+            text = {
+                Text(
+                    text = "MtkRescue never bundles or fabricates proprietary Download Agents, exploit payloads, or signing keys.\n\n" +
+                        "Select your own real DA binary (.bin) via Android's document picker. If target_config reports DAA (0x04) or SLA (0x02), " +
+                        "Preloader/BROM will reject unsigned DAs unless a vendor-signed DA or matching .auth / certificate file is provided.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showDaInfoDialog = false },
+                    modifier = Modifier.testTag("dismiss_da_info_button")
+                ) {
+                    Text("Got it")
+                }
+            }
+        )
+    }
+
+    DaActionAuthDialog(
+        modal = pendingDaAction,
+        onConfirm = viewModel::confirmPendingDaAction,
+        onCancel = viewModel::cancelPendingDaAction
+    )
+
+    AuthRequiredDialog(
+        state = authPrompt,
+        onPickAuthFile = onPickAuth,
+        onCancel = viewModel::dismissAuthPrompt
+    )
+
+    ProtectedPartitionDialog(
+        modal = protectedModal,
+        onConfirm = viewModel::confirmProtectedModal,
+        onDismiss = viewModel::dismissProtectedModal
+    )
+
+    PreFlashConfirmDialog(
+        modal = preFlashModal,
+        onConfirm = viewModel::confirmPreFlashModal,
+        onDismiss = viewModel::dismissPreFlashModal
+    )
+
+    SettingsBottomSheet(
+        visible = showSettingsSheet,
+        useDynamicColor = useDynamicColor,
+        testModeEnabled = testModeEnabled,
+        pastedLogInput = pastedLogInput,
+        parsedLogResult = parsedLogResult,
+        onToggleDynamicColor = onToggleDynamicColor,
+        onToggleTestMode = viewModel::setTestModeEnabled,
+        onPastedLogChange = viewModel::updatePastedLogInput,
+        onLoadSampleLog = viewModel::loadSampleLogFormat,
+        onParseLog = viewModel::parsePastedLog,
+        onDismiss = { showSettingsSheet = false }
+    )
+}

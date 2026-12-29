@@ -1,0 +1,485 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Cancel
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Handshake
+import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material.icons.rounded.UsbOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.core.model.AttemptSummary
+import com.example.core.model.DeviceMode
+import com.example.core.model.OperationState
+import com.example.core.model.toHex16
+import com.example.core.model.toHex32
+import com.example.core.mtk.ChipProfileRegistry
+import com.example.core.mtk.MtkDeviceTelemetry
+import com.example.core.mtk.ParsedLogResult
+import com.example.core.usb.UsbDeviceSnapshot
+import com.example.ui.components.FinalAttemptBanner
+import com.example.ui.components.MonitorHeroCanvas
+import com.example.ui.components.OfflineTestBanner
+import com.example.ui.components.OperationStatusBanner
+import com.example.ui.components.ParsedLogPreviewCard
+import com.example.ui.components.TelemetryCard
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalTelemetryColors
+import com.example.ui.theme.MtkAmberActionBrush
+
+@Composable
+fun MonitorScreen(
+    snapshot: UsbDeviceSnapshot,
+    telemetry: MtkDeviceTelemetry,
+    operationState: OperationState,
+    attemptSummary: AttemptSummary?,
+    frozenTransferNote: String?,
+    testModeEnabled: Boolean,
+    parsedLogResult: ParsedLogResult?,
+    onConnectHandshake: () -> Unit,
+    onProbePreloader: () -> Unit,
+    onCancel: () -> Unit,
+    onDisconnect: () -> Unit,
+    onRescan: () -> Unit,
+    onDismissStatus: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val sem = LocalTelemetryColors.current
+    val isRunning = operationState is OperationState.Running
+    val isAttached = snapshot.mode != DeviceMode.DISCONNECTED
+
+    val statusColor = when {
+        snapshot.isConnected && snapshot.mode == DeviceMode.BROM -> sem.brom
+        snapshot.isConnected -> sem.ok
+        isAttached -> sem.warning
+        else -> sem.mutedText
+    }
+    val statusContainer = when {
+        snapshot.isConnected && snapshot.mode == DeviceMode.BROM -> sem.bromContainer
+        snapshot.isConnected -> sem.okContainer
+        isAttached -> sem.warningContainer
+        else -> MaterialTheme.colorScheme.surfaceContainer
+    }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (testModeEnabled) {
+            item {
+                OfflineTestBanner()
+            }
+        }
+
+        // Top Glowing Hardware / SoC Hero Canvas
+        item {
+            MonitorHeroCanvas(
+                mode = snapshot.mode,
+                isConnected = snapshot.isConnected
+            )
+        }
+
+        // Connection Status Banner Card
+        item {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = statusContainer,
+                border = BorderStroke(1.dp, statusColor.copy(alpha = 0.55f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = when {
+                            snapshot.isConnected -> Icons.Rounded.CheckCircle
+                            isAttached -> Icons.Rounded.Usb
+                            else -> Icons.Rounded.UsbOff
+                        },
+                        contentDescription = null,
+                        tint = statusColor,
+                        modifier = Modifier.size(26.dp)
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        val headline = when {
+                            snapshot.isConnected -> "CONNECTED • ${snapshot.mode.label} MODE"
+                            isAttached -> "DETECTED • ${snapshot.mode.label} MODE"
+                            else -> "DISCONNECTED"
+                        }
+                        val subline = when {
+                            isAttached -> {
+                                val shortSpeed = when {
+                                    snapshot.speedLabel.contains("480") -> "480 Mbps"
+                                    snapshot.speedLabel.contains("12") -> "12 Mbps"
+                                    snapshot.speedLabel.contains("5+") -> "5 Gbps"
+                                    else -> snapshot.speedLabel
+                                }
+                                "VID: %04X | PID: %04X | %s".format(
+                                    snapshot.vendorId,
+                                    snapshot.productId,
+                                    shortSpeed
+                                )
+                            }
+                            else -> "Waiting for USB OTG device"
+                        }
+                        Text(
+                            text = headline,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = statusColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = subline,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = if (snapshot.isConnected && !isRunning) onDisconnect else onRescan,
+                        modifier = Modifier.testTag(if (snapshot.isConnected) "disconnect_usb_button" else "rescan_usb_button")
+                    ) {
+                        Icon(
+                            imageVector = if (snapshot.isConnected && !isRunning) Icons.Rounded.LinkOff else Icons.Rounded.Refresh,
+                            contentDescription = if (snapshot.isConnected) "Disconnect USB" else "Rescan USB",
+                            tint = statusColor,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Live Operation Banner (only visible when active/status)
+        if (operationState !is OperationState.Idle) {
+            item {
+                OperationStatusBanner(
+                    state = operationState,
+                    onCancel = onCancel,
+                    onDismiss = onDismissStatus
+                )
+            }
+        } else if (attemptSummary != null) {
+            item {
+                FinalAttemptBanner(
+                    summary = attemptSummary,
+                    frozenTransferNote = frozenTransferNote
+                )
+            }
+        }
+
+        // Optional Offline Parsed Result (strictly labeled PARSED FROM TEXT)
+        if (testModeEnabled && parsedLogResult != null) {
+            item {
+                ParsedLogPreviewCard(result = parsedLogResult)
+            }
+        }
+
+        // Device Hardware Info Card
+        item {
+            TelemetryCard(
+                title = "Device Hardware Info",
+                borderColor = sem.cardBorder
+            ) {
+                val brand = snapshot.manufacturer?.takeIf { it.isNotBlank() } ?: "—"
+                val model = snapshot.productName?.takeIf { it.isNotBlank() } ?: "—"
+                val chipset = when {
+                    telemetry.hwCode == 0x0707 -> "MT6768 (Helio G81)"
+                    telemetry.chipProfile != null -> telemetry.chipProfile.name
+                    telemetry.hwCode != null -> "HW ${telemetry.hwCode.toHex16()}"
+                    else -> "—"
+                }
+                val hwCodeText = telemetry.hwCode?.toHex16() ?: "—"
+                val targetCfgText = telemetry.targetConfig?.raw?.toHex32() ?: "—"
+
+                HardwareTableRow("Brand", brand)
+                HardwareTableRow("Model", model)
+                HardwareTableRow("Chipset", chipset, valueColor = if (telemetry.hwCode != null) sem.okTeal else MaterialTheme.colorScheme.onSurfaceVariant)
+                HardwareTableRow("Hardware Code", hwCodeText, valueColor = if (telemetry.hwCode != null) sem.brom else MaterialTheme.colorScheme.onSurfaceVariant)
+                HardwareTableRow("Target Config", targetCfgText, valueColor = if (telemetry.targetConfig != null) sem.warning else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+
+        // Security Status Card (3 equal-width rounded badges, typo-free exact labels)
+        item {
+            val cfg = telemetry.targetConfig
+            TelemetryCard(
+                title = "Security Status",
+                borderColor = sem.cardBorder
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SecurityStatusTile(
+                        label = if (cfg?.sbcEnabled == true) "SBC: ACTIVE\n(Secure Boot)" else "SBC: INACTIVE\n(Secure Boot)",
+                        active = cfg?.sbcEnabled == true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    SecurityStatusTile(
+                        label = if (cfg?.daaEnabled == true) "DAA: ACTIVE\n(DA Auth)" else "DAA: INACTIVE\n(DA Auth)",
+                        active = cfg?.daaEnabled == true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    SecurityStatusTile(
+                        label = if (cfg?.slaEnabled == true) "SLA: ACTIVE" else "SLA: INACTIVE",
+                        active = cfg?.slaEnabled == true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // Full-width stacked action buttons
+        item {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (isRunning) {
+                    Button(
+                        onClick = onCancel,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = sem.warningContainer,
+                            contentColor = sem.warning
+                        ),
+                        border = BorderStroke(1.dp, sem.warning.copy(alpha = 0.7f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("monitor_cancel_button")
+                    ) {
+                        Icon(Icons.Rounded.Cancel, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "STOP / CANCEL",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                } else {
+                    val connectEnabled = isAttached
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (connectEnabled) MtkAmberActionBrush
+                                else androidx.compose.ui.graphics.SolidColor(sem.slateButton)
+                            )
+                    ) {
+                        Button(
+                            onClick = onConnectHandshake,
+                            enabled = connectEnabled,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.Transparent,
+                                contentColor = Color(0xFF1A1200),
+                                disabledContainerColor = Color.Transparent,
+                                disabledContentColor = sem.mutedText
+                            ),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("connect_handshake_button")
+                        ) {
+                            Icon(Icons.Rounded.Handshake, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "CONNECT & HANDSHAKE",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onProbePreloader,
+                    enabled = !isRunning && snapshot.mode == DeviceMode.PRELOADER,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, sem.cardBorder),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        disabledContentColor = sem.mutedText
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("probe_preloader_button")
+                ) {
+                    Text(
+                        text = "PROBE FASTBOOT",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                AnimatedVisibility(visible = !telemetry.lastProbeResult.isNullOrBlank()) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = sem.consoleBg,
+                        border = BorderStroke(1.dp, sem.cardBorder)
+                    ) {
+                        Text(
+                            text = telemetry.lastProbeResult.orEmpty(),
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Compact USB Endpoint Metadata (only when attached)
+        if (isAttached) {
+            item {
+                TelemetryCard(
+                    title = "USB Interface & Profile",
+                    borderColor = sem.cardBorder
+                ) {
+                    HardwareTableRow(
+                        "Data Interface",
+                        snapshot.interfaceId?.let {
+                            "IF#$it (0x%02X/0x%02X)".format(
+                                snapshot.interfaceClass ?: 0,
+                                snapshot.interfaceSubclass ?: 0
+                            )
+                        } ?: "—"
+                    )
+                    HardwareTableRow(
+                        "Endpoints",
+                        "IN ${snapshot.endpointInAddress?.let { "0x%02X".format(it) } ?: "—"} / OUT ${snapshot.endpointOutAddress?.let { "0x%02X".format(it) } ?: "—"}"
+                    )
+                    HardwareTableRow(
+                        "Permission / FD",
+                        "${if (snapshot.hasPermission) "GRANTED" else "PENDING"} • fd=${snapshot.fileDescriptor ?: "—"}"
+                    )
+                    val profile = telemetry.chipProfile ?: ChipProfileRegistry.MT6768
+                    HardwareTableRow(
+                        "ChipProfile DA",
+                        "${profile.name} @ ${profile.daPayloadAddr.toHex32()}"
+                    )
+                }
+            }
+        }
+
+        item { Spacer(modifier = Modifier.height(6.dp)) }
+    }
+}
+
+@Composable
+private fun HardwareTableRow(
+    label: String,
+    value: String,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(0.42f)
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelMedium,
+            fontFamily = JetBrainsMonoFontFamily,
+            color = valueColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(0.58f)
+        )
+    }
+}
+
+@Composable
+private fun SecurityStatusTile(
+    label: String,
+    active: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val sem = LocalTelemetryColors.current
+    val bg = if (active) sem.okContainer else Color(0xFF1C2637)
+    val border = if (active) sem.ok.copy(alpha = 0.65f) else sem.cardBorder
+    val fg = if (active) sem.ok else MaterialTheme.colorScheme.onSurfaceVariant
+
+    Box(
+        modifier = modifier
+            .height(54.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(bg)
+            .border(1.dp, border, RoundedCornerShape(10.dp))
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontFamily = MaterialTheme.typography.titleSmall.fontFamily,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+            color = fg,
+            textAlign = TextAlign.Center,
+            lineHeight = 14.sp
+        )
+    }
+}
