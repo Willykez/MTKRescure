@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
+import com.example.core.adb.sideload
 import com.example.core.fastboot.AvbPatcher
 import com.example.core.fastboot.FastbootCommandParser
 import com.example.core.fastboot.FastbootEngine
@@ -66,7 +67,20 @@ import com.example.core.storage.FileMagicKind
 import com.example.core.storage.MagicDetection
 import com.example.core.storage.RecentFileRecord
 import com.example.core.storage.StorageManagerHelper
+import com.example.core.diagnostics.CrashGuard
+import com.example.core.diagnostics.CrashReportInfo
 import com.example.core.storage.TempCacheManager
+import com.example.core.terminal.ConsoleHistory
+import com.example.core.adb.AdbKeyManager
+import com.example.core.adb.AdbProtocol
+import com.example.core.adb.AdbRemoteEntry
+import com.example.core.adb.AdbSessionState
+import com.example.core.adb.TargetFilesManager
+import com.example.core.root.BootImageInfo
+import com.example.core.root.RootPatchHelper
+import com.example.core.storage.TextPreviewSource
+import com.example.core.transfer.TransferProgressSnapshot
+import com.example.core.usb.ModeRefresh
 import com.example.core.usb.UsbDeviceSnapshot
 import com.example.core.usb.UsbTransport
 import java.io.File
@@ -153,7 +167,11 @@ enum class FileBrowserTarget {
     SCATTER_FILE,
     GSI_IMAGE,
     ROM_VBMETA,
-    ROM_ZIP
+    ROM_ZIP,
+    ADB_PUSH_FILE,
+    ADB_SIDELOAD_ZIP,
+    ROOT_STOCK_IMAGE,
+    ROOT_PATCHED_IMAGE
 }
 
 data class VbmetaPatchModalState(
@@ -299,8 +317,461 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
     )
     val terminalLines: StateFlow<List<TerminalLine>> = _terminalLines.asStateFlow()
 
-    private val _terminalHistory = MutableStateFlow<List<String>>(emptyList())
+    private val consoleHistoryStore = ConsoleHistory(app.applicationContext)
+    private val _terminalHistory = MutableStateFlow<List<String>>(consoleHistoryStore.load())
     val terminalHistory: StateFlow<List<String>> = _terminalHistory.asStateFlow()
+
+    private val _unreadCrashReport = MutableStateFlow<CrashReportInfo?>(
+        CrashGuard.getLatestUnreadReport(app.applicationContext)
+    )
+    val unreadCrashReport: StateFlow<CrashReportInfo?> = _unreadCrashReport.asStateFlow()
+
+    fun dismissCrashReport() {
+        val current = _unreadCrashReport.value ?: return
+        CrashGuard.markDismissed(getApplication(), current.fileName)
+        _unreadCrashReport.value = null
+    }
+
+    // === PHASE 3: Pure-Kotlin USB ADB, Target Files, Root Helper & Safety Rescue ===
+    val adbKeyManager = AdbKeyManager(app.applicationContext)
+    val adbProtocol = AdbProtocol(
+        usbManager = { usbTransport.getUsbManager() },
+        keyManager = adbKeyManager,
+        logger = logger,
+        onModeUpdated = { mode, connected -> usbTransport.updateAdbModeHint(mode, connected) }
+    )
+    val targetFilesManager = TargetFilesManager(app.applicationContext, adbProtocol)
+    val adbState: StateFlow<AdbSessionState> = adbProtocol.state
+
+    private val _adbKeyFingerprint = MutableStateFlow(
+        runCatching { adbKeyManager.getPublicKeyFingerprintSha256() }.getOrDefault("")
+    )
+    val adbKeyFingerprint: StateFlow<String> = _adbKeyFingerprint.asStateFlow()
+
+    private val _targetFilesVisible = MutableStateFlow(false)
+    val targetFilesVisible: StateFlow<Boolean> = _targetFilesVisible.asStateFlow()
+
+    private val _targetFilesPath = MutableStateFlow("/sdcard")
+    val targetFilesPath: StateFlow<String> = _targetFilesPath.asStateFlow()
+
+    private val _targetFilesEntries = MutableStateFlow<List<AdbRemoteEntry>>(emptyList())
+    val targetFilesEntries: StateFlow<List<AdbRemoteEntry>> = _targetFilesEntries.asStateFlow()
+
+    private val _targetFilesLoading = MutableStateFlow(false)
+    val targetFilesLoading: StateFlow<Boolean> = _targetFilesLoading.asStateFlow()
+
+    private val _targetFilesStatus = MutableStateFlow<String?>(null)
+    val targetFilesStatus: StateFlow<String?> = _targetFilesStatus.asStateFlow()
+
+    private val _targetFilesProgress = MutableStateFlow<TransferProgressSnapshot?>(null)
+    val targetFilesProgress: StateFlow<TransferProgressSnapshot?> = _targetFilesProgress.asStateFlow()
+
+    private val _adbSideloadFile = MutableStateFlow<PickedFile?>(null)
+    val adbSideloadFile: StateFlow<PickedFile?> = _adbSideloadFile.asStateFlow()
+
+    private val _adbPreviewSource = MutableStateFlow<TextPreviewSource?>(null)
+    val adbPreviewSource: StateFlow<TextPreviewSource?> = _adbPreviewSource.asStateFlow()
+
+    private val _safetyRescueVisible = MutableStateFlow(false)
+    val safetyRescueVisible: StateFlow<Boolean> = _safetyRescueVisible.asStateFlow()
+
+    private val _rootStockImage = MutableStateFlow<BootImageInfo?>(null)
+    val rootStockImage: StateFlow<BootImageInfo?> = _rootStockImage.asStateFlow()
+
+    private val _rootPatchedImage = MutableStateFlow<BootImageInfo?>(null)
+    val rootPatchedImage: StateFlow<BootImageInfo?> = _rootPatchedImage.asStateFlow()
+
+    fun resetAdbKey() {
+        vmScope.launch(Dispatchers.IO) {
+            adbKeyManager.resetKey()
+            _adbKeyFingerprint.value = runCatching { adbKeyManager.getPublicKeyFingerprintSha256() }.getOrDefault("")
+            logger.info("ADB", "Generated new app-private RSA-2048 ADB keypair.")
+        }
+    }
+
+    fun openTargetFiles(initialPath: String? = null) {
+        _targetFilesVisible.value = true
+        val target = initialPath ?: _targetFilesPath.value
+        _targetFilesPath.value = target
+        if (usbSnapshot.value.mode != DeviceMode.ADB_SIDELOAD) {
+            navigateTargetFiles(target)
+        }
+    }
+
+    fun closeTargetFiles() {
+        _targetFilesVisible.value = false
+    }
+
+    fun clearAdbPreview() {
+        _adbPreviewSource.value = null
+    }
+
+    fun openSafetyRescue() {
+        _safetyRescueVisible.value = true
+    }
+
+    fun closeSafetyRescue() {
+        _safetyRescueVisible.value = false
+    }
+
+    fun navigateTargetFiles(path: String) {
+        val dev = usbTransport.findAttachedAdbDevice() ?: run {
+            _targetFilesStatus.value = "No ADB USB device attached."
+            return
+        }
+        if (activeJob?.isActive == true) {
+            _targetFilesStatus.value = "Busy — cancel active transfer first."
+            return
+        }
+        _targetFilesPath.value = path
+        _targetFilesLoading.value = true
+        _targetFilesStatus.value = null
+        val token = CancellationToken()
+        activeToken = token
+        activeJob = vmScope.launch {
+            try {
+                targetFilesManager.list(dev, path, token).fold(
+                    onSuccess = { _targetFilesEntries.value = it },
+                    onFailure = { _targetFilesStatus.value = "List failed: ${it.message}" }
+                )
+            } catch (_: CancellationException) {
+                _targetFilesStatus.value = "Cancelled."
+            } finally {
+                _targetFilesLoading.value = false
+                activeToken = null
+                activeJob = null
+            }
+        }
+    }
+
+    fun pullRemoteEntry(entry: AdbRemoteEntry) {
+        val dev = usbTransport.findAttachedAdbDevice() ?: return
+        if (activeJob?.isActive == true) return
+        _targetFilesLoading.value = true
+        _targetFilesProgress.value = null
+        _targetFilesStatus.value = "Pulling ${entry.name}…"
+        val token = CancellationToken()
+        activeToken = token
+        activeJob = vmScope.launch {
+            try {
+                targetFilesManager.pullToPhone(dev, entry.path, entry.sizeBytes, token) {
+                    _targetFilesProgress.value = it
+                }.fold(
+                    onSuccess = { f -> _targetFilesStatus.value = "Saved ${f.name} to Downloads/MtkRescue/pulled" },
+                    onFailure = { _targetFilesStatus.value = "Pull failed: ${it.message}" }
+                )
+            } catch (_: CancellationException) {
+                _targetFilesStatus.value = "Pull cancelled."
+            } finally {
+                _targetFilesLoading.value = false
+                _targetFilesProgress.value = null
+                activeToken = null
+                activeJob = null
+            }
+        }
+    }
+
+    fun previewRemoteEntry(entry: AdbRemoteEntry) {
+        val dev = usbTransport.findAttachedAdbDevice() ?: return
+        if (activeJob?.isActive == true) return
+        _targetFilesLoading.value = true
+        _targetFilesStatus.value = "Loading preview for ${entry.name}…"
+        val token = CancellationToken()
+        activeToken = token
+        activeJob = vmScope.launch {
+            try {
+                targetFilesManager.pullTextPreview(dev, entry.path, token).fold(
+                    onSuccess = { tmp ->
+                        _targetFilesStatus.value = null
+                        _adbPreviewSource.value = TextPreviewSource.LocalFile(tmp, entry.name)
+                    },
+                    onFailure = { _targetFilesStatus.value = "Preview failed: ${it.message}" }
+                )
+            } catch (_: CancellationException) {
+                _targetFilesStatus.value = "Preview cancelled."
+            } finally {
+                _targetFilesLoading.value = false
+                activeToken = null
+                activeJob = null
+            }
+        }
+    }
+
+    fun pushFileToRemote(localFile: File, remoteDir: String = _targetFilesPath.value) {
+        val dev = usbTransport.findAttachedAdbDevice() ?: run {
+            _targetFilesStatus.value = "No ADB device attached."
+            return
+        }
+        if (activeJob?.isActive == true) return
+        _targetFilesLoading.value = true
+        _targetFilesProgress.value = null
+        _targetFilesStatus.value = "Pushing ${localFile.name} to $remoteDir…"
+        val token = CancellationToken()
+        activeToken = token
+        activeJob = vmScope.launch {
+            try {
+                targetFilesManager.pushFromPhone(dev, localFile, remoteDir, token) {
+                    _targetFilesProgress.value = it
+                }.fold(
+                    onSuccess = { remote ->
+                        _targetFilesStatus.value = "Pushed to $remote"
+                        appendTerminal(TerminalLineKind.OKAY, "ADB push OK -> $remote")
+                        if (_targetFilesVisible.value) {
+                            targetFilesManager.list(dev, remoteDir, CancellationToken()).onSuccess { _targetFilesEntries.value = it }
+                        }
+                    },
+                    onFailure = {
+                        _targetFilesStatus.value = "Push failed: ${it.message}"
+                        appendTerminal(TerminalLineKind.FAIL, "ADB push failed: ${it.message}")
+                    }
+                )
+            } catch (_: CancellationException) {
+                _targetFilesStatus.value = "Push cancelled."
+            } finally {
+                _targetFilesLoading.value = false
+                _targetFilesProgress.value = null
+                activeToken = null
+                activeJob = null
+            }
+        }
+    }
+
+    fun createRemoteFolder(folderName: String) {
+        val dev = usbTransport.findAttachedAdbDevice() ?: return
+        if (activeJob?.isActive == true) return
+        _targetFilesLoading.value = true
+        val token = CancellationToken()
+        activeToken = token
+        activeJob = vmScope.launch {
+            try {
+                targetFilesManager.createFolder(dev, _targetFilesPath.value, folderName, token).fold(
+                    onSuccess = {
+                        _targetFilesStatus.value = "Created folder '$folderName'"
+                        targetFilesManager.list(dev, _targetFilesPath.value, CancellationToken()).onSuccess { _targetFilesEntries.value = it }
+                    },
+                    onFailure = { _targetFilesStatus.value = "mkdir failed: ${it.message}" }
+                )
+            } finally {
+                _targetFilesLoading.value = false
+                activeToken = null
+                activeJob = null
+            }
+        }
+    }
+
+    fun deleteRemoteEntry(entry: AdbRemoteEntry) {
+        val dev = usbTransport.findAttachedAdbDevice() ?: return
+        if (activeJob?.isActive == true) return
+        _targetFilesLoading.value = true
+        val token = CancellationToken()
+        activeToken = token
+        activeJob = vmScope.launch {
+            try {
+                targetFilesManager.deleteEntry(dev, entry.path, entry.isDirectory, token).fold(
+                    onSuccess = {
+                        _targetFilesStatus.value = "Deleted ${entry.name}"
+                        targetFilesManager.list(dev, _targetFilesPath.value, CancellationToken()).onSuccess { _targetFilesEntries.value = it }
+                    },
+                    onFailure = { _targetFilesStatus.value = "Delete failed: ${it.message}" }
+                )
+            } finally {
+                _targetFilesLoading.value = false
+                activeToken = null
+                activeJob = null
+            }
+        }
+    }
+
+    fun startAdbSideload(fileOverride: File? = null) {
+        val dev = usbTransport.findAttachedAdbDevice() ?: run {
+            _targetFilesStatus.value = "No ADB Sideload device attached."
+            return
+        }
+        val file = fileOverride ?: _adbSideloadFile.value?.uri?.path?.let { File(it) } ?: run {
+            _targetFilesStatus.value = "Select a local .zip file with All Files Access first."
+            return
+        }
+        if (activeJob?.isActive == true) return
+        _targetFilesLoading.value = true
+        _targetFilesProgress.value = null
+        _targetFilesStatus.value = "Sideloading ${file.name}…"
+        val token = CancellationToken()
+        activeToken = token
+        activeJob = vmScope.launch {
+            try {
+                adbProtocol.withSession(dev, token) { adb ->
+                    adb.sideload(file, token = token) { _targetFilesProgress.value = it }.getOrThrow()
+                }.fold(
+                    onSuccess = { msg ->
+                        _targetFilesStatus.value = msg
+                        appendTerminal(TerminalLineKind.OKAY, msg)
+                    },
+                    onFailure = { err ->
+                        _targetFilesStatus.value = "Sideload failed: ${err.message}"
+                        appendTerminal(TerminalLineKind.FAIL, "Sideload failed: ${err.message}")
+                    }
+                )
+            } catch (_: CancellationException) {
+                _targetFilesStatus.value = "Sideload cancelled."
+            } finally {
+                _targetFilesLoading.value = false
+                _targetFilesProgress.value = null
+                activeToken = null
+                activeJob = null
+            }
+        }
+    }
+
+    fun pullRecoveryLog() {
+        previewRemoteEntry(AdbRemoteEntry("recovery.log", "/tmp/recovery.log", 0x81A4, 0L, 0L))
+    }
+
+    fun mountVendorRecovery() {
+        val dev = usbTransport.findAttachedAdbDevice() ?: return
+        if (activeJob?.isActive == true) return
+        val token = CancellationToken()
+        activeToken = token
+        activeJob = vmScope.launch {
+            try {
+                adbProtocol.withSession(dev, token) { adb ->
+                    adb.shell("mount /vendor", token)
+                }.fold(
+                    onSuccess = { out ->
+                        appendTerminal(TerminalLineKind.OKAY, "mount /vendor: ${out.ifBlank { "OK" }}")
+                    },
+                    onFailure = { err ->
+                        appendTerminal(TerminalLineKind.FAIL, "mount /vendor failed: ${err.message}")
+                    }
+                )
+            } finally {
+                activeToken = null
+                activeJob = null
+            }
+        }
+    }
+
+    fun bootRootPatchedTemp(file: File) {
+        val picked = PickedFile(Uri.fromFile(file), file.name, file.length())
+        requestBootImage(picked)
+    }
+
+    fun flashRootPatchedToActiveSlot(partition: String, file: File, stockSha256: String?) {
+        val picked = PickedFile(Uri.fromFile(file), file.name, file.length())
+        _fastbootState.update {
+            it.copy(
+                pickedImage = picked,
+                customPartition = partition
+            )
+        }
+        val shaNote = stockSha256?.let { "Stock SHA-256: ${it.take(16)}…" } ?: "Verified header & size"
+        logger.info("ROOT", "Opening Review Flash for $partition (${file.name}) • $shaNote")
+        requestFlashSelectedPartition()
+    }
+
+    private fun executeAdbTerminalCommand(trimmed: String) {
+        val rest = trimmed.removePrefix("adb").trim()
+        val parts = rest.split(Regex("\\s+"), limit = 3).filter { it.isNotBlank() }
+        val sub = parts.firstOrNull()?.lowercase(Locale.US).orEmpty()
+        val mode = usbSnapshot.value.mode
+        val dev = usbTransport.findAttachedAdbDevice()
+
+        if (sub == "devices" || sub.isEmpty()) {
+            if (dev == null) {
+                appendTerminal(TerminalLineKind.INFO, "(no USB ADB device detected)")
+            } else {
+                appendTerminal(TerminalLineKind.OKAY, "${dev.deviceName}\t${mode.label.lowercase(Locale.US)}")
+            }
+            return
+        }
+        if (dev == null || !mode.isAdbFamily) {
+            appendTerminal(
+                TerminalLineKind.FAIL,
+                "FAIL Not connected in ADB / Recovery / Sideload mode (current: ${mode.label})."
+            )
+            return
+        }
+        when (sub) {
+            "shell" -> {
+                val cmdStr = rest.removePrefix("shell").trim()
+                if (cmdStr.isEmpty()) {
+                    appendTerminal(TerminalLineKind.WARN, "Usage: adb shell <command>")
+                    return
+                }
+                if (activeJob?.isActive == true) {
+                    appendTerminal(TerminalLineKind.WARN, "Busy — cancel active operation first.")
+                    return
+                }
+                val token = CancellationToken()
+                activeToken = token
+                activeJob = vmScope.launch {
+                    try {
+                        adbProtocol.withSession(dev, token) { adb ->
+                            adb.shell(cmdStr, token) { line ->
+                                if (line.isNotEmpty()) appendTerminal(TerminalLineKind.LOCAL, line)
+                            }
+                        }.onFailure { err ->
+                            appendTerminal(TerminalLineKind.FAIL, "ADB shell failed: ${err.message}")
+                        }
+                    } finally {
+                        activeToken = null
+                        activeJob = null
+                    }
+                }
+            }
+            "ls" -> {
+                val remote = parts.getOrNull(1) ?: "/sdcard"
+                openTargetFiles(remote)
+            }
+            "pull" -> {
+                val remote = parts.getOrNull(1)
+                if (remote.isNullOrBlank()) {
+                    appendTerminal(TerminalLineKind.WARN, "Usage: adb pull <remotePath>")
+                    return
+                }
+                pullRemoteEntry(AdbRemoteEntry(remote.substringAfterLast('/'), remote, 0, 0L, 0L))
+            }
+            "push" -> {
+                val localRef = parts.getOrNull(1)
+                val remoteDir = parts.getOrNull(2) ?: "/sdcard/Download"
+                val picked = localRef?.let { resolveTerminalFileRef(it) }
+                val localFile = picked?.uri?.path?.let { File(it) }
+                if (localFile == null || !localFile.exists()) {
+                    appendTerminal(TerminalLineKind.FAIL, "Attach a local file via FILE first (or pass full path).")
+                    return
+                }
+                pushFileToRemote(localFile, remoteDir)
+            }
+            "sideload" -> {
+                val localRef = parts.getOrNull(1)
+                val picked = localRef?.let { resolveTerminalFileRef(it) }
+                val localFile = picked?.uri?.path?.let { File(it) }
+                if (localFile == null || !localFile.exists()) {
+                    appendTerminal(TerminalLineKind.FAIL, "Attach a local .zip via FILE first (or use Target Files -> Sideload).")
+                    return
+                }
+                startAdbSideload(localFile)
+            }
+            "reboot" -> {
+                val target = parts.getOrNull(1).orEmpty()
+                val token = CancellationToken()
+                activeToken = token
+                activeJob = vmScope.launch {
+                    try {
+                        adbProtocol.withSession(dev, token) { adb ->
+                            adb.reboot(target, token)
+                        }.fold(
+                            onSuccess = { appendTerminal(TerminalLineKind.OKAY, "adb reboot $target sent.") },
+                            onFailure = { appendTerminal(TerminalLineKind.FAIL, "adb reboot failed: ${it.message}") }
+                        )
+                    } finally {
+                        activeToken = null
+                        activeJob = null
+                    }
+                }
+            }
+            else -> appendTerminal(TerminalLineKind.WARN, "Unknown adb subcommand '$sub'. Try: devices, shell, ls, pull, push, sideload, reboot.")
+        }
+    }
 
     private val _pendingDaAction = MutableStateFlow<PendingDaActionModal?>(null)
     val pendingDaAction: StateFlow<PendingDaActionModal?> = _pendingDaAction.asStateFlow()
@@ -340,14 +811,46 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile
     private var armedWaitingPermissionFor: String? = null
 
+    private val modeRefresh = ModeRefresh(
+        scope = vmScope,
+        onStableModeChanged = { prev, current, snap ->
+            if (prev != current && current != DeviceMode.DISCONNECTED) {
+                val hint = if (current.isDetectedOnly) " — ${current.detailHint}" else ""
+                logger.info("USB", "Stable mode: ${current.label} (${snap.vendorId.toHex16()}:${snap.productId.toHex16()})$hint")
+            }
+        },
+        onAutoQueryFastbootVars = {
+            if (activeJob?.isActive != true && usbTransport.currentMode.isFastbootFamily) {
+                logger.info("FB", "Device re-enumerated in ${usbTransport.currentMode.label} — auto-refreshing getvar metadata.")
+                readFastbootVars()
+            }
+        }
+    )
+
     init {
+        CrashGuard.attachDiagnosticsProviders(
+            stageProvider = { activeStage },
+            attemptSummaryProvider = {
+                val s = _attemptSummary.value
+                if (s != null) "${s.status.label} ${s.code} @ ${s.stage}" else "none"
+            }
+        )
         val cleaned = TempCacheManager.cleanupAll(app.applicationContext)
         logger.info("CORE", "MtkRescue telemetry console initialized.")
         if (cleaned > 0) {
             logger.info("CACHE", "Cleaned $cleaned stale temp file(s) from cacheDir/mtkrescue_tmp.")
         }
+        if (_unreadCrashReport.value != null) {
+            logger.warn("CRASH", "Unread crash report found: ${_unreadCrashReport.value?.fileName}")
+        }
         logger.info("CORE", "ChipProfile loaded: MT6768/MT6769 (HW_CODE 0x0707, WDT 0x10007000, DA 0x201000).")
         logger.info("SAFE", "Data-Safe Guard active: userdata, metadata, preloader, md_udc, persist locked.")
+
+        vmScope.launch {
+            usbTransport.snapshot.collect { snap ->
+                modeRefresh.onSnapshot(snap)
+            }
+        }
 
         usbTransport.onMtkDeviceAttached = { device, mode, attachMs, epoch ->
             if (_autoHandshakeArmed.value) {
@@ -384,6 +887,7 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
     fun onStop() {
         scanLoopJob?.cancel()
         scanLoopJob = null
+        modeRefresh.cancel()
         usbTransport.unregisterReceivers()
     }
 
@@ -393,6 +897,7 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
         usbTransport.onActiveDeviceDetached = null
         disarmAutoHandshake(logReason = null)
         cancelActiveOperation(stage = activeStage, reason = "ViewModel cleared", userInitiated = false)
+        modeRefresh.cancel()
         usbTransport.unregisterReceivers()
         usbTransport.disconnect("VIEWMODEL_CLEARED")
         vmScope.cancel()
@@ -418,6 +923,8 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
         appPreferences.setHandshakeTimeout(option)
         logger.info("UI", "Auto-handshake timeout set to ${option.label}.")
     }
+
+    fun setHasCompletedSetup(completed: Boolean) = appPreferences.setHasCompletedSetup(completed)
 
     fun resetAppearanceDefaults() {
         appPreferences.resetAppearanceDefaults()
@@ -1855,6 +2362,31 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
                 onRomZipPicked(uri)
                 null
             }
+            FileBrowserTarget.ADB_PUSH_FILE -> {
+                pushFileToRemote(File(entry.path), _targetFilesPath.value)
+                null
+            }
+            FileBrowserTarget.ADB_SIDELOAD_ZIP -> {
+                _adbSideloadFile.value = PickedFile(uri, entry.name, entry.sizeBytes)
+                null
+            }
+            FileBrowserTarget.ROOT_STOCK_IMAGE -> {
+                vmScope.launch {
+                    RootPatchHelper.inspectBootImage(File(entry.path)).onSuccess { info ->
+                        _rootStockImage.value = info
+                        RootPatchHelper.saveStockSnapshot(getApplication(), info)
+                    }
+                }
+                null
+            }
+            FileBrowserTarget.ROOT_PATCHED_IMAGE -> {
+                vmScope.launch {
+                    RootPatchHelper.inspectBootImage(File(entry.path)).onSuccess { info ->
+                        _rootPatchedImage.value = info
+                    }
+                }
+                null
+            }
             FileBrowserTarget.NONE -> null
         }
     }
@@ -1904,6 +2436,31 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
             }
             FileBrowserTarget.ROM_ZIP -> {
                 onRomZipPicked(uri)
+                null
+            }
+            FileBrowserTarget.ADB_PUSH_FILE -> {
+                pushFileToRemote(File(record.path), _targetFilesPath.value)
+                null
+            }
+            FileBrowserTarget.ADB_SIDELOAD_ZIP -> {
+                _adbSideloadFile.value = PickedFile(uri, record.name, record.sizeBytes)
+                null
+            }
+            FileBrowserTarget.ROOT_STOCK_IMAGE -> {
+                vmScope.launch {
+                    RootPatchHelper.inspectBootImage(File(record.path)).onSuccess { info ->
+                        _rootStockImage.value = info
+                        RootPatchHelper.saveStockSnapshot(getApplication(), info)
+                    }
+                }
+                null
+            }
+            FileBrowserTarget.ROOT_PATCHED_IMAGE -> {
+                vmScope.launch {
+                    RootPatchHelper.inspectBootImage(File(record.path)).onSuccess { info ->
+                        _rootPatchedImage.value = info
+                    }
+                }
                 null
             }
             FileBrowserTarget.NONE -> null
@@ -2186,9 +2743,14 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
         if (trimmed.isEmpty()) return
 
         _terminalHistory.update { hist ->
-            if (hist.lastOrNull() == trimmed) hist else (hist + trimmed).takeLast(40)
+            consoleHistoryStore.record(trimmed, hist)
         }
         appendTerminal(TerminalLineKind.COMMAND, "> $trimmed")
+
+        if (trimmed.equals("adb", ignoreCase = true) || trimmed.startsWith("adb ", ignoreCase = true)) {
+            executeAdbTerminalCommand(trimmed)
+            return
+        }
 
         when (val cmd = FastbootCommandParser.parse(trimmed)) {
             ParsedTerminalCommand.Clear -> {
@@ -2784,6 +3346,9 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun rebootFastboot(command: String) {
+        if (command.contains("bootloader") || command.contains("fastboot")) {
+            modeRefresh.notifyFastbootRebootIssued()
+        }
         launchUsbJob(stage = "FASTBOOT_REBOOT", label = command, closeOnSuccess = true) { token ->
             if (!ensureConnected(token, "FASTBOOT_REBOOT")) return@launchUsbJob
             when (val res = fastbootEngine.reboot(command, token)) {
@@ -3226,7 +3791,7 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onRomZipPicked(uri: Uri) {
         val picked = queryFileMeta(uri) ?: return
-        _romGsiState.update { it.copy(romZipLoading = true, romZipInspection = null, errorNote = null) }
+        _romGsiState.update { it.copy(romZipLoading = true, romZipInspection = null, romZipUri = picked.uri, errorNote = null) }
         val connectedProduct = _fastbootState.value.vars["product"]
         vmScope.launch(Dispatchers.IO) {
             val res = GsiRomAnalyzer.inspectRomZip(
@@ -3238,7 +3803,7 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
             )
             res.fold(
                 onSuccess = { insp ->
-                    _romGsiState.update { it.copy(romZipLoading = false, romZipInspection = insp) }
+                    _romGsiState.update { it.copy(romZipLoading = false, romZipInspection = insp, romZipUri = picked.uri) }
                     logger.info("ROM", "ZIP inspected: ${insp.fileName} -> ${insp.zipType.label}")
                 },
                 onFailure = { e ->

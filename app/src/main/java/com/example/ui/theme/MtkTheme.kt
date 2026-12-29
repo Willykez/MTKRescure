@@ -5,6 +5,7 @@ import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -36,6 +37,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
@@ -46,6 +48,7 @@ import com.example.core.settings.AppAppearanceState
 import com.example.core.settings.MotionLevel
 import com.example.core.settings.ThemeMode
 import com.example.core.settings.VisualSkin
+import com.example.ui.components.rememberAmbientBlurredBackdrop
 
 // Canonical Telemetry Palette (Dark Slate / Navy defaults)
 val MtkBgTop = Color(0xFF090F1A)
@@ -111,8 +114,7 @@ val MtkDaBannerBrush: Brush = Brush.linearGradient(
  * Returns deep navy ink on bright accents (amber, cyan, emerald, light dynamic hues)
  * and crisp white on dark/saturated accents.
  */
-fun contrastForeground(bg: Color): Color =
-    if (bg.luminance() > 0.42f) Color(0xFF09111F) else Color.White
+fun contrastForeground(bg: Color): Color = ContrastVerifier.bestForegroundFor(bg)
 
 @Immutable
 data class TelemetrySemanticColors(
@@ -439,7 +441,11 @@ fun MtkRescueTheme(
         primaryAccent = effectiveAccent,
         secondaryAccent = effectiveSecondary
     )
-    val semantics = if (isDark) rawSemantics else buildLightConsoleSafeSemantics(rawSemantics)
+    val baseSemantics = if (isDark) rawSemantics else buildLightConsoleSafeSemantics(rawSemantics)
+    val semantics = ContrastVerifier.verifyAndAdjustSemantics(
+        base = baseSemantics,
+        surfaceBg = baseScheme.background
+    )
 
     val cornerDp = appearance.cornerScale.radiusDp.dp
     val shapes = Shapes(
@@ -577,44 +583,78 @@ fun MtkThemeBackdrop(
             .background(Brush.verticalGradient(listOf(topColor, bottomColor)))
     ) {
         if (tokens.state.visualSkin == VisualSkin.TRANSLUCENT_GLASS) {
-            val orbModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                Modifier
+            val accent = MaterialTheme.colorScheme.primary
+            val useHardwareOrbBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                tokens.state.motionLevel == MotionLevel.FULL
+
+            if (useHardwareOrbBlur) {
+                val orbModifier = Modifier
                     .fillMaxSize()
                     .blur(64.dp)
+                val orbAlpha = if (sem.isDark) 0.22f else 0.16f
+                val tealAlpha = if (sem.isDark) 0.16f else 0.12f
+                Canvas(modifier = orbModifier) {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(accent.copy(alpha = orbAlpha), Color.Transparent),
+                            center = Offset(size.width * 0.15f, size.height * 0.12f),
+                            radius = size.maxDimension * 0.42f
+                        ),
+                        radius = size.maxDimension * 0.42f,
+                        center = Offset(size.width * 0.15f, size.height * 0.12f)
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(sem.okTeal.copy(alpha = tealAlpha), Color.Transparent),
+                            center = Offset(size.width * 0.88f, size.height * 0.42f),
+                            radius = size.maxDimension * 0.36f
+                        ),
+                        radius = size.maxDimension * 0.36f,
+                        center = Offset(size.width * 0.88f, size.height * 0.42f)
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(sem.indigo.copy(alpha = orbAlpha * 0.85f), Color.Transparent),
+                            center = Offset(size.width * 0.25f, size.height * 0.85f),
+                            radius = size.maxDimension * 0.38f
+                        ),
+                        radius = size.maxDimension * 0.38f,
+                        center = Offset(size.width * 0.25f, size.height * 0.85f)
+                    )
+                }
             } else {
-                Modifier.fillMaxSize()
-            }
-            val accent = MaterialTheme.colorScheme.primary
-            val orbAlpha = if (sem.isDark) 0.22f else 0.16f
-            val tealAlpha = if (sem.isDark) 0.16f else 0.12f
-            Canvas(modifier = orbModifier) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(accent.copy(alpha = orbAlpha), Color.Transparent),
-                        center = Offset(size.width * 0.15f, size.height * 0.12f),
-                        radius = size.maxDimension * 0.42f
-                    ),
-                    radius = size.maxDimension * 0.42f,
-                    center = Offset(size.width * 0.15f, size.height * 0.12f)
+                // API 24-30 or REDUCED motion: render cached downscaled SoftwareBlur bitmap
+                val blurredBackdrop = rememberAmbientBlurredBackdrop(
+                    themeMode = tokens.state.themeMode,
+                    isDark = sem.isDark,
+                    visualSkin = tokens.state.visualSkin,
+                    bgTop = topColor,
+                    bgBottom = bottomColor,
+                    primary = accent,
+                    secondary = sem.indigo,
+                    teal = sem.okTeal
                 )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(sem.okTeal.copy(alpha = tealAlpha), Color.Transparent),
-                        center = Offset(size.width * 0.88f, size.height * 0.42f),
-                        radius = size.maxDimension * 0.36f
-                    ),
-                    radius = size.maxDimension * 0.36f,
-                    center = Offset(size.width * 0.88f, size.height * 0.42f)
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(sem.indigo.copy(alpha = orbAlpha * 0.85f), Color.Transparent),
-                        center = Offset(size.width * 0.25f, size.height * 0.85f),
-                        radius = size.maxDimension * 0.38f
-                    ),
-                    radius = size.maxDimension * 0.38f,
-                    center = Offset(size.width * 0.25f, size.height * 0.85f)
-                )
+                if (blurredBackdrop != null) {
+                    Image(
+                        bitmap = blurredBackdrop,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    val orbAlpha = if (sem.isDark) 0.18f else 0.12f
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(accent.copy(alpha = orbAlpha), Color.Transparent),
+                                center = Offset(size.width * 0.16f, size.height * 0.14f),
+                                radius = size.maxDimension * 0.48f
+                            ),
+                            radius = size.maxDimension * 0.48f,
+                            center = Offset(size.width * 0.16f, size.height * 0.14f)
+                        )
+                    }
+                }
             }
         }
         content()

@@ -300,32 +300,15 @@ class UsbTransport(
     }
 
     fun detectMode(device: UsbDevice): DeviceMode {
-        if (device.vendorId == MTK_VID && device.productId == MTK_BROM_PID) {
-            return DeviceMode.BROM
-        }
-        if (device.vendorId == MTK_VID && device.productId == MTK_PRELOADER_PID) {
-            return DeviceMode.PRELOADER
-        }
-        for (i in 0 until device.interfaceCount) {
-            val intf = device.getInterface(i)
-            if (isFastbootInterface(intf)) {
-                return if (_snapshot.value.mode == DeviceMode.FASTBOOTD &&
-                    _snapshot.value.deviceName == device.deviceName
-                ) {
-                    DeviceMode.FASTBOOTD
-                } else {
-                    DeviceMode.FASTBOOT
-                }
-            }
-        }
-        return DeviceMode.UNKNOWN_USB
+        val current = _snapshot.value
+        val isUserspace = current.mode == DeviceMode.FASTBOOTD && current.deviceName == device.deviceName
+        return DeviceDetector.classify(
+            device = device,
+            isUserspaceFastboot = isUserspace
+        )
     }
 
-    fun isFastbootInterface(intf: UsbInterface): Boolean {
-        return intf.interfaceClass == FASTBOOT_CLASS &&
-            intf.interfaceSubclass == FASTBOOT_SUBCLASS &&
-            intf.interfaceProtocol == FASTBOOT_PROTOCOL
-    }
+    fun isFastbootInterface(intf: UsbInterface): Boolean = DeviceDetector.isFastbootInterface(intf)
 
     fun updateFastbootUserspace(isUserspace: Boolean) {
         val current = _snapshot.value
@@ -352,11 +335,8 @@ class UsbTransport(
             return null
         }
 
-        // Priority: BROM > Preloader > Fastboot > any USB device
-        val selected = list.firstOrNull { detectMode(it) == DeviceMode.BROM }
-            ?: list.firstOrNull { detectMode(it) == DeviceMode.PRELOADER }
-            ?: list.firstOrNull { detectMode(it) == DeviceMode.FASTBOOT || detectMode(it) == DeviceMode.FASTBOOTD }
-            ?: list.first()
+        // Priority: BROM > Preloader > Fastboot > Qualcomm EDL > ADB > Unknown USB
+        val selected = list.minByOrNull { DeviceDetector.modePriority(detectMode(it)) } ?: list.first()
 
         val mode = detectMode(selected)
         if ((mode == DeviceMode.BROM || mode == DeviceMode.PRELOADER) &&
@@ -430,6 +410,14 @@ class UsbTransport(
             for (i in 0 until device.interfaceCount) {
                 val intf = device.getInterface(i)
                 if (isFastbootInterface(intf) && hasBothBulkEndpoints(intf)) {
+                    return intf
+                }
+            }
+        }
+        if (mode.isAdbFamily) {
+            for (i in 0 until device.interfaceCount) {
+                val intf = device.getInterface(i)
+                if (DeviceDetector.isAdbInterface(intf) && hasBothBulkEndpoints(intf)) {
                     return intf
                 }
             }
@@ -510,6 +498,23 @@ class UsbTransport(
         val list = manager.deviceList.values.toList()
         return list.firstOrNull { detectMode(it) == DeviceMode.BROM }
             ?: list.firstOrNull { detectMode(it) == DeviceMode.PRELOADER }
+    }
+
+    fun getUsbManager(): UsbManager? = usbManager
+
+    fun findAttachedAdbDevice(): UsbDevice? {
+        val manager = usbManager ?: return null
+        return manager.deviceList.values.firstOrNull { detectMode(it).isAdbFamily }
+    }
+
+    fun updateAdbModeHint(mode: DeviceMode, connected: Boolean) {
+        val cur = _snapshot.value
+        if (cur.mode.isAdbFamily || mode.isAdbFamily) {
+            _snapshot.value = cur.copy(
+                mode = if (connected) mode else if (cur.mode.isAdbFamily) DeviceMode.ADB else cur.mode,
+                isConnected = connected
+            )
+        }
     }
 
     fun hasPermission(device: UsbDevice): Boolean = usbManager?.hasPermission(device) == true

@@ -12,6 +12,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.MedicalServices
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -34,10 +38,12 @@ import com.example.core.model.DeviceMode
 import com.example.core.model.OperationState
 import com.example.core.model.ScatterFilter
 import com.example.core.model.ScatterFlashMode
+import com.example.core.root.BootImageInfo
 import com.example.ui.theme.LocalTelemetryColors
 import com.example.ui.viewmodel.FastbootUiState
 import com.example.ui.viewmodel.RomGsiUiState
 import com.example.ui.viewmodel.ScatterUiState
+import java.io.File
 
 @Composable
 fun FlashHubScreen(
@@ -101,6 +107,15 @@ fun FlashHubScreen(
     onDismissExecutionCard: () -> Unit,
     onCancelOp: () -> Unit,
     onDismissStatus: () -> Unit,
+    onOpenRescueGuide: () -> Unit = {},
+    onOpenSideloadShortcut: () -> Unit = {},
+    rootStockImage: BootImageInfo? = null,
+    rootPatchedImage: BootImageInfo? = null,
+    onPickRootStockImage: () -> Unit = {},
+    onPickRootPatchedImage: () -> Unit = {},
+    onPushRootStockToAdb: (File) -> Unit = {},
+    onBootRootPatchedTemp: (File) -> Unit = {},
+    onFlashRootPatchedToActiveSlot: (String, File, String?) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val sem = LocalTelemetryColors.current
@@ -146,6 +161,16 @@ fun FlashHubScreen(
                         )
                     }
                 }
+            }
+            IconButton(
+                onClick = onOpenRescueGuide,
+                modifier = Modifier.testTag("flash_rescue_guide_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MedicalServices,
+                    contentDescription = "Open Safety Rescue Guide",
+                    tint = sem.okTeal
+                )
             }
         }
 
@@ -233,6 +258,14 @@ fun FlashHubScreen(
                 onDismissReviewPlan = onDismissReviewPlan,
                 onDismissExecutionCard = onDismissExecutionCard,
                 onCancelOp = onCancelOp,
+                onOpenSideloadShortcut = onOpenSideloadShortcut,
+                rootStockImage = rootStockImage,
+                rootPatchedImage = rootPatchedImage,
+                onPickRootStockImage = onPickRootStockImage,
+                onPickRootPatchedImage = onPickRootPatchedImage,
+                onPushRootStockToAdb = onPushRootStockToAdb,
+                onBootRootPatchedTemp = onBootRootPatchedTemp,
+                onFlashRootPatchedToActiveSlot = onFlashRootPatchedToActiveSlot,
                 modifier = Modifier.weight(1f)
             )
         }

@@ -6,6 +6,8 @@ import android.net.Uri
 import android.os.StatFs
 import com.example.core.model.CancellationToken
 import com.example.core.model.formatByteSize
+import com.example.core.transfer.TransferProgressMath
+import com.example.core.transfer.TransferProgressTracker
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -140,6 +142,10 @@ object TempCacheManager {
                     FileOutputStream(targetFile).use { out ->
                         val buf = ByteArray(65536)
                         var lastCheckBytes = 0L
+                        val tracker = TransferProgressTracker(
+                            totalBytes = compressedSizeBytes.coerceAtLeast(0L),
+                            phase = "Decompressing"
+                        )
                         while (true) {
                             token.throwIfCancelled("Decompression cancelled at ${formatByteSize(written)}")
                             val n = gzIn.read(buf)
@@ -152,11 +158,13 @@ object TempCacheManager {
                                 if (availableBytes(context) < SAFETY_HEADROOM_BYTES) {
                                     throw IOException("Ran low on internal storage while decompressing (< 32 MiB free).")
                                 }
+                                val snap = tracker.update(written)
                                 onProgress(
                                     GzipDecompressProgress(
                                         writtenBytes = written,
                                         compressedReadEstimate = compressedSizeBytes,
-                                        status = "Decompressed ${formatByteSize(written)}…"
+                                        status = "Decompressed ${TransferProgressMath.formatBytes(written)}" +
+                                            if (snap.speedMBps >= 0.1) " • %.1f MB/s".format(snap.speedMBps) else ""
                                     )
                                 )
                             }
@@ -188,17 +196,29 @@ object TempCacheManager {
     suspend fun computeSha256(
         resolver: ContentResolver,
         uri: Uri,
-        token: CancellationToken? = null
+        token: CancellationToken? = null,
+        totalBytes: Long = 0L,
+        onProgress: ((String) -> Unit)? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
             val md = MessageDigest.getInstance("SHA-256")
+            val tracker = TransferProgressTracker(totalBytes = totalBytes.coerceAtLeast(0L), phase = "Hashing")
+            var hashed = 0L
+            var lastReport = 0L
             resolver.openInputStream(uri)?.use { stream ->
                 val buf = ByteArray(65536)
                 while (true) {
                     token?.throwIfCancelled("SHA-256 cancelled")
                     val n = stream.read(buf)
                     if (n < 0) break
-                    if (n > 0) md.update(buf, 0, n)
+                    if (n > 0) {
+                        md.update(buf, 0, n)
+                        hashed += n
+                        if (onProgress != null && hashed - lastReport >= 16L * 1024L * 1024L) {
+                            lastReport = hashed
+                            onProgress(tracker.update(hashed).formatSummary(includeChunk = false))
+                        }
+                    }
                 }
             } ?: throw IOException("Unable to open file for SHA-256.")
             val hex = md.digest().joinToString("") { "%02x".format(it) }

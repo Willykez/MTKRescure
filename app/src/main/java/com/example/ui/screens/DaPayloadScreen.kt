@@ -63,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.core.model.DeviceMode
 import com.example.core.model.OperationState
 import com.example.core.model.formatByteSize
 import com.example.core.model.toHex16
@@ -70,7 +71,10 @@ import com.example.core.model.toHex32
 import com.example.core.mtk.DaInspectionResult
 import com.example.core.mtk.TargetConfig
 import com.example.core.mtk.XFlashCommandMap
+import com.example.core.state.OpAction
+import com.example.core.state.OpGate
 import com.example.ui.components.DaHeroBanner
+import com.example.ui.components.OpGateReasonLine
 import com.example.ui.components.OperationStatusBanner
 import com.example.ui.components.TelemetryCard
 import com.example.ui.components.TelemetryKeyValue
@@ -96,6 +100,7 @@ fun DaPayloadScreen(
     bromPayloadFile: PickedFile?,
     bromPayloadAddrHex: String,
     xflashMap: XFlashCommandMap,
+    deviceMode: DeviceMode,
     operationState: OperationState,
     onPickDa: () -> Unit,
     onPickAuth: () -> Unit,
@@ -313,9 +318,15 @@ fun DaPayloadScreen(
                             onClear = onClearAuth
                         )
                         if (authFile != null) {
+                            val sendAuthGate = OpGate.evaluate(
+                                action = OpAction.SEND_AUTH,
+                                deviceMode = deviceMode,
+                                isBusy = isRunning,
+                                hasRequiredFile = true
+                            )
                             OutlinedButton(
                                 onClick = onSendAuth,
-                                enabled = !isRunning,
+                                enabled = sendAuthGate.isAllowed,
                                 shape = RoundedCornerShape(10.dp),
                                 border = BorderStroke(1.dp, sem.cardBorder),
                                 modifier = Modifier
@@ -324,6 +335,7 @@ fun DaPayloadScreen(
                             ) {
                                 Text(stringResource(R.string.action_send_auth))
                             }
+                            OpGateReasonLine(gate = sendAuthGate)
                         }
                     }
 
@@ -452,6 +464,12 @@ fun DaPayloadScreen(
                         }
 
                         // Cert picker
+                        val sendCertGate = OpGate.evaluate(
+                            action = OpAction.SEND_CERT,
+                            deviceMode = deviceMode,
+                            isBusy = isRunning,
+                            hasRequiredFile = certFile != null
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = onPickCert,
@@ -464,12 +482,15 @@ fun DaPayloadScreen(
                             }
                             OutlinedButton(
                                 onClick = onSendCert,
-                                enabled = !isRunning && certFile != null,
+                                enabled = sendCertGate.isAllowed,
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.testTag("send_cert_button")
                             ) {
                                 Text(stringResource(R.string.action_send_cert))
                             }
+                        }
+                        if (!sendCertGate.isAllowed) {
+                            OpGateReasonLine(gate = sendCertGate, centered = false)
                         }
 
                         // BROM Payload (.bin)
@@ -481,6 +502,12 @@ fun DaPayloadScreen(
                             colors = textFieldColors,
                             textStyle = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
                             modifier = Modifier.fillMaxWidth()
+                        )
+                        val uploadPayloadGate = OpGate.evaluate(
+                            action = OpAction.UPLOAD_PAYLOAD,
+                            deviceMode = deviceMode,
+                            isBusy = isRunning,
+                            hasRequiredFile = bromPayloadFile != null
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
@@ -494,12 +521,15 @@ fun DaPayloadScreen(
                             }
                             OutlinedButton(
                                 onClick = onUploadPayload,
-                                enabled = !isRunning && bromPayloadFile != null,
+                                enabled = uploadPayloadGate.isAllowed,
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.testTag("upload_payload_button")
                             ) {
                                 Text("Upload")
                             }
+                        }
+                        if (!uploadPayloadGate.isAllowed) {
+                            OpGateReasonLine(gate = uploadPayloadGate, centered = false)
                         }
 
                         // Header Hex Preview toggle
@@ -595,54 +625,79 @@ fun DaPayloadScreen(
                         Text("STOP / CANCEL TRANSFER", fontWeight = FontWeight.Bold)
                     }
                 } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MtkSendDaGradientBrush)
-                    ) {
-                        Button(
-                            onClick = onSendDa,
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color.Transparent,
-                                contentColor = contrastForeground(MtkPrimaryBlue)
-                            ),
+                    val sendDaGate = OpGate.evaluate(
+                        action = OpAction.SEND_DA,
+                        deviceMode = deviceMode,
+                        isBusy = isRunning,
+                        hasRequiredFile = daInspection != null
+                    )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Box(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .testTag("send_da_button")
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (sendDaGate.isAllowed) MtkSendDaGradientBrush
+                                    else androidx.compose.ui.graphics.SolidColor(sem.slateButton)
+                                )
                         ) {
-                            Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "SEND DA TO DEVICE",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Button(
+                                onClick = onSendDa,
+                                enabled = sendDaGate.isAllowed,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color.Transparent,
+                                    contentColor = contrastForeground(MtkPrimaryBlue),
+                                    disabledContainerColor = Color.Transparent,
+                                    disabledContentColor = sem.textMuted
+                                ),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("send_da_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "SEND DA TO DEVICE",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
+                        OpGateReasonLine(gate = sendDaGate)
                     }
                 }
 
-                OutlinedButton(
-                    onClick = onJumpDa,
-                    enabled = !isRunning,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, sem.cardBorder),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        contentColor = MaterialTheme.colorScheme.onSurface
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .testTag("jump_da_button")
-                ) {
-                    Text(
-                        text = "JUMP DA",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                val jumpDaGate = OpGate.evaluate(
+                    action = OpAction.JUMP_DA,
+                    deviceMode = deviceMode,
+                    isBusy = isRunning,
+                    hasRequiredFile = daInspection != null
+                )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = onJumpDa,
+                        enabled = jumpDaGate.isAllowed,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, sem.cardBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            disabledContentColor = sem.textMuted
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("jump_da_button")
+                    ) {
+                        Text(
+                            text = "JUMP DA",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    OpGateReasonLine(gate = jumpDaGate)
                 }
 
                 // Dynamic bottom amber warning pill when DAA bit is set

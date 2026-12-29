@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -28,8 +29,10 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Search
@@ -37,6 +40,7 @@ import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -82,6 +86,8 @@ import com.example.core.storage.FileSortMode
 import com.example.core.storage.RecentFileRecord
 import com.example.core.storage.StorageManagerHelper
 import com.example.core.storage.StorageVolumeInfo
+import com.example.core.storage.TextPreviewReader
+import com.example.core.storage.TextPreviewSource
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalTelemetryColors
 import com.example.ui.theme.contrastForeground
@@ -123,6 +129,10 @@ fun InAppFileBrowserSheet(
 
     var previewReport by remember { mutableStateOf<FileInspectReport?>(null) }
     var previewLoading by remember { mutableStateOf(false) }
+    var textPreviewSource by remember { mutableStateOf<TextPreviewSource?>(null) }
+    var zipBrowseFile by remember { mutableStateOf<File?>(null) }
+    var payloadInspectFile by remember { mutableStateOf<File?>(null) }
+    val browserListState = rememberLazyListState()
 
     LaunchedEffect(visible, hasAllFilesAccess, volumeRefreshTick) {
         if (!visible) return@LaunchedEffect
@@ -570,16 +580,37 @@ fun InAppFileBrowserSheet(
                         }
                     }
                     else -> {
-                        LazyColumn(
+                        LazyListFastScroll(
+                            listState = browserListState,
+                            itemCount = entries.size,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f),
+                            bubbleText = { idx ->
+                                val e = entries.getOrNull(idx)
+                                if (e == null) ""
+                                else if (e.isDirectory) "DIR"
+                                else e.name.firstOrNull()?.uppercaseChar()?.toString() ?: "#"
+                            },
+                            bubbleDotColor = { idx ->
+                                if (entries.getOrNull(idx)?.isDirectory == true) sem.warning else sem.blue
+                            }
+                        ) {
+                        LazyColumn(
+                            state = browserListState,
+                            modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                             contentPadding = PaddingValues(bottom = 18.dp)
                         ) {
                             items(entries, key = { it.path }) { entry ->
+                                val isZip = !entry.isDirectory && entry.name.endsWith(".zip", ignoreCase = true)
+                                val isPayloadBin = !entry.isDirectory && entry.name.equals("payload.bin", ignoreCase = true)
+                                val isText = !entry.isDirectory && TextPreviewReader.isLikelyTextFile(entry.name)
                                 FileBrowserRow(
                                     entry = entry,
+                                    isZip = isZip,
+                                    isPayloadBin = isPayloadBin,
+                                    isText = isText,
                                     onTap = {
                                         if (entry.isDirectory) {
                                             currentDir = File(entry.path)
@@ -608,6 +639,15 @@ fun InAppFileBrowserSheet(
                                             onDismiss()
                                         }
                                     },
+                                    onPreviewText = {
+                                        textPreviewSource = TextPreviewSource.LocalFile(File(entry.path), entry.name)
+                                    },
+                                    onBrowseZip = {
+                                        zipBrowseFile = File(entry.path)
+                                    },
+                                    onInspectPayload = {
+                                        payloadInspectFile = File(entry.path)
+                                    },
                                     onPreviewHash = {
                                         if (!entry.isDirectory) {
                                             previewLoading = true
@@ -634,6 +674,7 @@ fun InAppFileBrowserSheet(
                                     }
                                 )
                             }
+                        }
                         }
                     }
                 }
@@ -714,12 +755,42 @@ fun InAppFileBrowserSheet(
             }
         )
     }
+    TextPreviewSheet(
+        title = textPreviewSource?.displayName.orEmpty(),
+        source = textPreviewSource,
+        onDismiss = { textPreviewSource = null }
+    )
+
+    zipBrowseFile?.let { zf ->
+        ZipBrowserSheet(
+            visible = true,
+            displayName = zf.name,
+            localFile = zf,
+            uri = Uri.fromFile(zf),
+            hasAllFilesAccess = hasAllFilesAccess,
+            onDismiss = { zipBrowseFile = null }
+        )
+    }
+
+    payloadInspectFile?.let { pf ->
+        PayloadInspectorSheet(
+            visible = true,
+            sourceFile = pf,
+            onDismiss = { payloadInspectFile = null }
+        )
+    }
 }
 
 @Composable
 private fun FileBrowserRow(
     entry: BrowserFileEntry,
+    isZip: Boolean = false,
+    isPayloadBin: Boolean = false,
+    isText: Boolean = false,
     onTap: () -> Unit,
+    onPreviewText: () -> Unit = {},
+    onBrowseZip: () -> Unit = {},
+    onInspectPayload: () -> Unit = {},
     onPreviewHash: () -> Unit
 ) {
     val sem = LocalTelemetryColors.current
@@ -824,6 +895,43 @@ private fun FileBrowserRow(
                 }
             }
             if (!entry.isDirectory) {
+                if (isPayloadBin) {
+                    IconButton(
+                        onClick = onInspectPayload,
+                        modifier = Modifier.testTag("file_inspect_payload_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Memory,
+                            contentDescription = "Inspect payload.bin",
+                            tint = sem.blue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                } else if (isZip) {
+                    IconButton(
+                        onClick = onBrowseZip,
+                        modifier = Modifier.testTag("file_browse_zip_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FolderZip,
+                            contentDescription = "Browse ZIP contents",
+                            tint = sem.okTeal,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                } else if (isText) {
+                    IconButton(
+                        onClick = onPreviewText,
+                        modifier = Modifier.testTag("file_preview_text_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Visibility,
+                            contentDescription = "Preview text file",
+                            tint = sem.okTeal,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
                 IconButton(
                     onClick = onPreviewHash,
                     modifier = Modifier.testTag("file_preview_hash_button")

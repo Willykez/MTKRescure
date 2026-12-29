@@ -2,13 +2,34 @@ package com.example.core.model
 
 import java.util.concurrent.atomic.AtomicBoolean
 
-enum class DeviceMode(val label: String) {
-    DISCONNECTED("DISCONNECTED"),
-    BROM("BROM"),
-    PRELOADER("PRELOADER"),
-    FASTBOOT("FASTBOOT"),
-    FASTBOOTD("FASTBOOTD"),
-    UNKNOWN_USB("UNKNOWN USB")
+enum class DeviceMode(
+    val label: String,
+    val detailHint: String = "",
+    val isDetectedOnly: Boolean = false
+) {
+    DISCONNECTED("DISCONNECTED", "No USB OTG device attached"),
+    BROM("BROM", "MediaTek BootROM (0E8D:0003)"),
+    PRELOADER("PRELOADER", "MediaTek Preloader VCOM (0E8D:2000)"),
+    QUALCOMM_EDL(
+        "QUALCOMM EDL",
+        "Detected only (05C6:9008). Requires a Qualcomm EDL / Sahara tool — not supported in raw MTK/Fastboot mode.",
+        isDetectedOnly = true
+    ),
+    FASTBOOT("FASTBOOT", "Bootloader Fastboot (0xFF/0x42/0x03)"),
+    FASTBOOTD("FASTBOOTD", "Userspace fastbootd (0xFF/0x42/0x03, is-userspace=yes)"),
+    ADB("ADB", "Android Debug Bridge (0xFF/0x42/0x01)"),
+    ADB_RECOVERY("ADB RECOVERY", "Android Recovery ADB (0xFF/0x42/0x01)"),
+    ADB_SIDELOAD("ADB SIDELOAD", "Recovery sideload mode (sideload-host protocol)"),
+    UNKNOWN_USB("UNKNOWN USB", "Unrecognized USB interface descriptor", isDetectedOnly = true);
+
+    val isFastbootFamily: Boolean get() = this == FASTBOOT || this == FASTBOOTD
+    val isMtkMode: Boolean get() = this == BROM || this == PRELOADER
+    val isAdbFamily: Boolean get() = this == ADB || this == ADB_RECOVERY || this == ADB_SIDELOAD
+
+    companion object {
+        val MTK_BROM: DeviceMode = BROM
+        val MTK_PRELOADER: DeviceMode = PRELOADER
+    }
 }
 
 enum class LogLevel(val tag: String) {

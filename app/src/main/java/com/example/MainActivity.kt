@@ -89,6 +89,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.diagnostics.CrashGuard
 import com.example.core.model.OperationState
 import com.example.core.settings.AppAppearanceState
 import com.example.core.settings.MotionLevel
@@ -99,15 +100,23 @@ import com.example.core.storage.FileFilterKind
 import com.example.core.storage.StorageManagerHelper
 import com.example.ui.components.AuthRequiredDialog
 import com.example.ui.components.DaActionAuthDialog
+import com.example.core.adb.AdbSessionState
+import com.example.ui.components.FloatingTabBar
+import com.example.ui.components.FloatingTabItem
 import com.example.ui.components.InAppFileBrowserSheet
+import com.example.ui.components.LocalBottomBarClearance
 import com.example.ui.components.ModeBadge
 import com.example.ui.components.PreFlashConfirmDialog
 import com.example.ui.components.ProtectedPartitionDialog
+import com.example.ui.components.SafetyRescueSheet
+import com.example.ui.components.TextPreviewSheet
 import com.example.ui.screens.DaPayloadScreen
 import com.example.ui.screens.FlashHubScreen
 import com.example.ui.screens.LogsScreen
 import com.example.ui.screens.MonitorScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SetupScreen
+import com.example.ui.screens.TargetFilesSheet
 import com.example.ui.screens.TerminalScreen
 import com.example.ui.theme.LocalTelemetryColors
 import com.example.ui.theme.MtkRescueTheme
@@ -241,6 +250,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashGuard.install(applicationContext)
         enableEdgeToEdge()
         if (savedInstanceState == null) {
             handleUsbAttachIntent(intent)
@@ -310,6 +320,7 @@ private fun MtkRescueApp(
     val tabs = AppNavTab.entries
     var selectedTab by rememberSaveable { mutableStateOf(AppNavTab.MONITOR) }
     var showSettingsScreen by rememberSaveable { mutableStateOf(false) }
+    var showSetupScreen by rememberSaveable { mutableStateOf(false) }
     var showDaInfoDialog by rememberSaveable { mutableStateOf(false) }
     var autoScrollLogs by rememberSaveable { mutableStateOf(true) }
     var insertedTerminalToken by remember { mutableStateOf<String?>(null) }
@@ -336,6 +347,19 @@ private fun MtkRescueApp(
     val terminalHistory by viewModel.terminalHistory.collectAsStateWithLifecycle()
     val attachedTerminalFiles by viewModel.attachedTerminalFiles.collectAsStateWithLifecycle()
     val terminalCwd by viewModel.terminalCwd.collectAsStateWithLifecycle()
+    val adbState by viewModel.adbState.collectAsStateWithLifecycle()
+    val adbKeyFingerprint by viewModel.adbKeyFingerprint.collectAsStateWithLifecycle()
+    val targetFilesVisible by viewModel.targetFilesVisible.collectAsStateWithLifecycle()
+    val targetFilesPath by viewModel.targetFilesPath.collectAsStateWithLifecycle()
+    val targetFilesEntries by viewModel.targetFilesEntries.collectAsStateWithLifecycle()
+    val targetFilesLoading by viewModel.targetFilesLoading.collectAsStateWithLifecycle()
+    val targetFilesStatus by viewModel.targetFilesStatus.collectAsStateWithLifecycle()
+    val targetFilesProgress by viewModel.targetFilesProgress.collectAsStateWithLifecycle()
+    val adbSideloadFile by viewModel.adbSideloadFile.collectAsStateWithLifecycle()
+    val adbPreviewSource by viewModel.adbPreviewSource.collectAsStateWithLifecycle()
+    val safetyRescueVisible by viewModel.safetyRescueVisible.collectAsStateWithLifecycle()
+    val rootStockImage by viewModel.rootStockImage.collectAsStateWithLifecycle()
+    val rootPatchedImage by viewModel.rootPatchedImage.collectAsStateWithLifecycle()
     val hasAllFilesAccess by viewModel.hasAllFilesAccess.collectAsStateWithLifecycle()
     val recentFiles by viewModel.recentFiles.collectAsStateWithLifecycle()
     val fileBrowserTarget by viewModel.fileBrowserTarget.collectAsStateWithLifecycle()
@@ -350,6 +374,7 @@ private fun MtkRescueApp(
     val romGsiState by viewModel.romGsiState.collectAsStateWithLifecycle()
     val autoHandshakeArmed by viewModel.autoHandshakeArmed.collectAsStateWithLifecycle()
     val armedAttachCycle by viewModel.armedAttachCycle.collectAsStateWithLifecycle()
+    val unreadCrashReport by viewModel.unreadCrashReport.collectAsStateWithLifecycle()
 
     val stepper = remember(snapshot, telemetry, opState, attemptSummary) {
         ConnectionStepperMapper.compute(snapshot, telemetry, opState, attemptSummary)
@@ -382,10 +407,26 @@ private fun MtkRescueApp(
     val isFloatingNav = appearance.navBarStyle == NavBarStyle.FLOATING_PILL
     val isGlass = appearance.visualSkin == VisualSkin.TRANSLUCENT_GLASS
     val allowMotion = appearance.motionLevel == MotionLevel.FULL
+    val bottomBarClearance = if (isFloatingNav) floatingNavHeightDp else 0.dp
+
+    if (!appearance.hasCompletedSetup || showSetupScreen) {
+        SetupScreen(
+            onRequestAllFilesAccess = onRequestAllFilesAccess,
+            onContinue = {
+                viewModel.setHasCompletedSetup(true)
+                showSetupScreen = false
+            },
+            isReopenedFromSettings = appearance.hasCompletedSetup && showSetupScreen
+        )
+        return
+    }
 
     MtkRescueTheme(
         appearance = appearance,
-        extraBottomPadding = if (isFloatingNav) floatingNavHeightDp else 0.dp
+        extraBottomPadding = bottomBarClearance
+    ) {
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalBottomBarClearance provides bottomBarClearance
     ) {
     MtkThemeBackdrop {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -549,12 +590,16 @@ private fun MtkRescueApp(
                             frozenTransferNote = lastTransferDetail,
                             autoHandshakeArmed = autoHandshakeArmed,
                             armedAttachCycle = armedAttachCycle,
+                            unreadCrashReport = unreadCrashReport,
+                            onDismissCrashReport = viewModel::dismissCrashReport,
                             onConnectHandshake = viewModel::connectAndHandshake,
                             onProbePreloader = viewModel::probePreloaderToFastboot,
                             onCancel = { viewModel.cancelActiveOperation(reason = "Cancelled from Monitor") },
                             onDisconnect = viewModel::disconnectUsb,
                             onRescan = viewModel::rescanUsb,
-                            onDismissStatus = viewModel::dismissOperationError
+                            onDismissStatus = viewModel::dismissOperationError,
+                            onOpenRescueGuide = viewModel::openSafetyRescue,
+                            onOpenTargetFiles = { viewModel.openTargetFiles() }
                         )
                         AppNavTab.DA_FILES -> DaPayloadScreen(
                             daInspection = daInspection,
@@ -566,6 +611,7 @@ private fun MtkRescueApp(
                             bromPayloadFile = bromPayloadFile,
                             bromPayloadAddrHex = bromPayloadAddrHex,
                             xflashMap = xflashMap,
+                            deviceMode = snapshot.mode,
                             operationState = opState,
                             onPickDa = { viewModel.openFileBrowser(FileBrowserTarget.DA_BIN) },
                             onPickAuth = { viewModel.openFileBrowser(FileBrowserTarget.AUTH_FILE) },
@@ -649,7 +695,16 @@ private fun MtkRescueApp(
                             onDismissReviewPlan = viewModel::dismissReviewPlan,
                             onDismissExecutionCard = viewModel::dismissExecutionCard,
                             onCancelOp = { viewModel.cancelActiveOperation(reason = "Cancelled from Flash tab") },
-                            onDismissStatus = viewModel::dismissOperationError
+                            onDismissStatus = viewModel::dismissOperationError,
+                            onOpenRescueGuide = viewModel::openSafetyRescue,
+                            onOpenSideloadShortcut = { viewModel.openTargetFiles() },
+                            rootStockImage = rootStockImage,
+                            rootPatchedImage = rootPatchedImage,
+                            onPickRootStockImage = { viewModel.openFileBrowser(FileBrowserTarget.ROOT_STOCK_IMAGE) },
+                            onPickRootPatchedImage = { viewModel.openFileBrowser(FileBrowserTarget.ROOT_PATCHED_IMAGE) },
+                            onPushRootStockToAdb = { f -> viewModel.pushFileToRemote(f, "/sdcard/Download") },
+                            onBootRootPatchedTemp = viewModel::bootRootPatchedTemp,
+                            onFlashRootPatchedToActiveSlot = viewModel::flashRootPatchedToActiveSlot
                         )
                         AppNavTab.TERMINAL -> TerminalScreen(
                             snapshot = snapshot,
@@ -667,7 +722,9 @@ private fun MtkRescueApp(
                             onRemoveAttachedFile = viewModel::removeTerminalFile,
                             onCancelRunning = { viewModel.cancelActiveOperation(reason = "Cancelled from Terminal") },
                             onRescanUsb = viewModel::rescanUsb,
-                            onRebootCommand = viewModel::rebootFastboot
+                            onRebootCommand = viewModel::rebootFastboot,
+                            adbAwaitingAuthMessage = (adbState as? AdbSessionState.AwaitingAuth)?.message,
+                            onOpenTargetFiles = { viewModel.openTargetFiles() }
                         )
                         AppNavTab.LOGS -> LogsScreen(
                             entries = logs,
@@ -678,6 +735,8 @@ private fun MtkRescueApp(
                             autoScrollEnabled = autoScrollLogs,
                             exportTextProvider = viewModel::exportFullLogText,
                             exportAttemptReportProvider = viewModel::exportAttemptReportText,
+                            unreadCrashReport = unreadCrashReport,
+                            onDismissCrashReport = viewModel::dismissCrashReport,
                             onExportLogs = onExportLogs,
                             onClearLogs = viewModel::clearLogs
                         )
@@ -686,84 +745,34 @@ private fun MtkRescueApp(
             }
         }
 
-            // Floating Pill Navigation Bar (with dynamic height measurement so content clears it cleanly)
+            // Liquid-Glass Floating Pill Navigation Bar with spring indicator & live clearance measurement
             if (isFloatingNav) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                        .onSizeChanged { sz ->
-                            val measured = with(density) { sz.height.toDp() }
-                            floatingNavHeightDp = measured + 14.dp
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(30.dp),
-                        color = sem.bottomBarBg.copy(alpha = if (isGlass) 0.78f else 0.96f),
-                        border = BorderStroke(
-                            1.dp,
-                            if (isGlass) sem.glassHighlight else sem.cardBorder
-                        ),
-                        shadowElevation = if (sem.isDark) 8.dp else 10.dp,
-                        modifier = Modifier
-                            .widthIn(max = 560.dp)
-                            .fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 6.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            tabs.forEach { tab ->
-                                val active = selectedTab == tab
-                                val labelText = stringResource(tab.labelRes)
-                                Surface(
-                                    shape = RoundedCornerShape(22.dp),
-                                    color = if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(52.dp)
-                                        .clip(RoundedCornerShape(22.dp))
-                                        .clickable {
-                                            if (selectedTab != tab && appearance.hapticsEnabled) {
-                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            }
-                                            selectedTab = tab
-                                        }
-                                        .testTag(tab.tag)
-                                ) {
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.Center,
-                                        modifier = Modifier.padding(horizontal = 2.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (active) tab.activeIcon else tab.inactiveIcon,
-                                            contentDescription = labelText,
-                                            tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                        Text(
-                                            text = labelText,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                val floatingItems = tabs.map { tab ->
+                    FloatingTabItem(
+                        id = tab.name,
+                        label = stringResource(tab.labelRes),
+                        activeIcon = tab.activeIcon,
+                        inactiveIcon = tab.inactiveIcon,
+                        testTag = tab.tag
+                    )
                 }
+                FloatingTabBar(
+                    items = floatingItems,
+                    selectedIndex = tabs.indexOf(selectedTab).coerceAtLeast(0),
+                    onSelectIndex = { idx ->
+                        val next = tabs.getOrNull(idx) ?: return@FloatingTabBar
+                        selectedTab = next
+                    },
+                    onClearanceMeasured = { measured ->
+                        if (floatingNavHeightDp != measured) {
+                            floatingNavHeightDp = measured
+                        }
+                    },
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                )
             }
         }
+    }
     }
     }
 
@@ -790,6 +799,12 @@ private fun MtkRescueApp(
             onRequestAllFilesAccess = onRequestAllFilesAccess,
             onClearRecentFiles = viewModel::clearRecentFiles,
             onResetAppearanceDefaults = viewModel::resetAppearanceDefaults,
+            adbKeyFingerprint = adbKeyFingerprint,
+            onResetAdbKey = viewModel::resetAdbKey,
+            onOpenSetup = {
+                showSettingsScreen = false
+                showSetupScreen = true
+            },
             onClose = { showSettingsScreen = false }
         )
     }
@@ -859,8 +874,12 @@ private fun MtkRescueApp(
         FileBrowserTarget.FLASH_IMAGE,
         FileBrowserTarget.TERMINAL,
         FileBrowserTarget.GSI_IMAGE,
-        FileBrowserTarget.ROM_VBMETA -> FileFilterKind.IMG
+        FileBrowserTarget.ROM_VBMETA,
+        FileBrowserTarget.ROOT_STOCK_IMAGE,
+        FileBrowserTarget.ROOT_PATCHED_IMAGE -> FileFilterKind.IMG
         FileBrowserTarget.ROM_ZIP,
+        FileBrowserTarget.ADB_PUSH_FILE,
+        FileBrowserTarget.ADB_SIDELOAD_ZIP,
         FileBrowserTarget.NONE -> FileFilterKind.ALL
     }
     val browserTitle = when (fileBrowserTarget) {
@@ -872,6 +891,10 @@ private fun MtkRescueApp(
         FileBrowserTarget.GSI_IMAGE -> "Select GSI Image (.img / .img.gz)"
         FileBrowserTarget.ROM_VBMETA -> "Select vbmeta.img"
         FileBrowserTarget.ROM_ZIP -> "Select ROM Archive (.zip)"
+        FileBrowserTarget.ADB_PUSH_FILE -> "Pick File to Push via ADB"
+        FileBrowserTarget.ADB_SIDELOAD_ZIP -> "Pick OTA/ROM .zip to Sideload"
+        FileBrowserTarget.ROOT_STOCK_IMAGE -> "Pick Stock boot / init_boot.img"
+        FileBrowserTarget.ROOT_PATCHED_IMAGE -> "Pick *_patched*.img"
         FileBrowserTarget.NONE -> "Select File"
     }
     InAppFileBrowserSheet(
@@ -894,6 +917,10 @@ private fun MtkRescueApp(
                 FileBrowserTarget.GSI_IMAGE -> onPickGsiSaf()
                 FileBrowserTarget.ROM_VBMETA -> onPickRomVbmetaSaf()
                 FileBrowserTarget.ROM_ZIP -> onPickRomZipSaf()
+                FileBrowserTarget.ADB_PUSH_FILE,
+                FileBrowserTarget.ADB_SIDELOAD_ZIP,
+                FileBrowserTarget.ROOT_STOCK_IMAGE,
+                FileBrowserTarget.ROOT_PATCHED_IMAGE,
                 FileBrowserTarget.NONE -> Unit
             }
         },
@@ -994,4 +1021,46 @@ private fun MtkRescueApp(
             }
         )
     }
+
+    TargetFilesSheet(
+        visible = targetFilesVisible,
+        deviceMode = snapshot.mode,
+        adbState = adbState,
+        currentPath = targetFilesPath,
+        entries = targetFilesEntries,
+        isLoading = targetFilesLoading,
+        statusNote = targetFilesStatus,
+        transferProgress = targetFilesProgress,
+        sideloadPackageName = adbSideloadFile?.name,
+        sideloadPackageSize = adbSideloadFile?.size ?: 0L,
+        onNavigate = viewModel::navigateTargetFiles,
+        onRefresh = { viewModel.navigateTargetFiles(targetFilesPath) },
+        onPullEntry = viewModel::pullRemoteEntry,
+        onPreviewEntry = viewModel::previewRemoteEntry,
+        onRequestPush = { viewModel.openFileBrowser(FileBrowserTarget.ADB_PUSH_FILE) },
+        onCreateFolder = viewModel::createRemoteFolder,
+        onDeleteEntry = viewModel::deleteRemoteEntry,
+        onPickSideloadZip = { viewModel.openFileBrowser(FileBrowserTarget.ADB_SIDELOAD_ZIP) },
+        onStartSideload = { viewModel.startAdbSideload() },
+        onCancel = { viewModel.cancelActiveOperation(reason = "Cancelled from Target Files") },
+        onDismiss = viewModel::closeTargetFiles
+    )
+
+    SafetyRescueSheet(
+        visible = safetyRescueVisible,
+        deviceMode = snapshot.mode,
+        targetConfig = telemetry.targetConfig,
+        isBusy = opState is OperationState.Running,
+        onOpenTargetFiles = { viewModel.openTargetFiles() },
+        onPullRecoveryLog = viewModel::pullRecoveryLog,
+        onMountVendorConfirmed = viewModel::mountVendorRecovery,
+        onSaveFastbootVars = onExportDeviceVars,
+        onDismiss = viewModel::closeSafetyRescue
+    )
+
+    TextPreviewSheet(
+        title = adbPreviewSource?.displayName.orEmpty(),
+        source = adbPreviewSource,
+        onDismiss = viewModel::clearAdbPreview
+    )
 }

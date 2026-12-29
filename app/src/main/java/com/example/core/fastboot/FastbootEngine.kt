@@ -10,6 +10,8 @@ import com.example.core.model.BootControlStatus
 import com.example.core.model.CancellationToken
 import com.example.core.model.MtkError
 import com.example.core.model.formatByteSize
+import com.example.core.transfer.TransferProgressMath
+import com.example.core.transfer.TransferProgressTracker
 import com.example.core.usb.UsbTransport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -29,7 +31,11 @@ data class TransferProgress(
     val sentBytes: Long,
     val totalBytes: Long,
     val speedMBps: Double,
-    val phase: String
+    val phase: String,
+    val etaSeconds: Long? = null,
+    val chunkIndex: Int? = null,
+    val chunkCount: Int? = null,
+    val formattedSummary: String = ""
 )
 
 class FastbootEngine(
@@ -278,6 +284,10 @@ class FastbootEngine(
                 ?: return@withContext FbResult.Err(
                     MtkError.InvalidImageOrSparse("Could not open image URI for streaming.", stage)
                 )
+            val tracker = TransferProgressTracker(
+                totalBytes = imageSize,
+                phase = "Uploading to RAM buffer"
+            )
             stream.use { input ->
                 val buffer = ByteArray(STREAM_CHUNK_SIZE)
                 while (true) {
@@ -297,14 +307,15 @@ class FastbootEngine(
                         token = token
                     )
                     sent += n
-                    val elapsedSec = maxOf((System.nanoTime() - startTimeNs) / 1_000_000_000.0, 0.001)
-                    val mbps = (sent / (1024.0 * 1024.0)) / elapsedSec
+                    val snap = tracker.update(sent)
                     onProgress(
                         TransferProgress(
-                            sentBytes = sent,
-                            totalBytes = imageSize,
-                            speedMBps = mbps,
-                            phase = "Uploading to RAM buffer"
+                            sentBytes = snap.bytesDone,
+                            totalBytes = snap.totalBytes,
+                            speedMBps = snap.speedMBps,
+                            phase = snap.phase,
+                            etaSeconds = snap.etaSeconds,
+                            formattedSummary = snap.formatSummary(includeChunk = false)
                         )
                     )
                 }
@@ -429,7 +440,10 @@ class FastbootEngine(
                 "splitting into ~$estChunks sparse chunks for '$partition'."
         )
 
-        val overallStartNs = System.nanoTime()
+        val overallTracker = TransferProgressTracker(
+            totalBytes = imageSize,
+            phase = "Splitting & flashing"
+        )
         var aggregateSent = 0L
         var chunksSent = 0
         var failure: FbResult.Err? = null
@@ -456,15 +470,25 @@ class FastbootEngine(
                         partition = partition,
                         token = token
                     ) { chunkProg ->
-                        val overallSent = (baseSent + chunkProg.sentBytes).coerceAtMost(imageSize.coerceAtLeast(baseSent + chunkProg.sentBytes))
-                        val elapsedSec = maxOf((System.nanoTime() - overallStartNs) / 1_000_000_000.0, 0.001)
-                        val overallMbps = (overallSent / (1024.0 * 1024.0)) / elapsedSec
+                        val overallSent = (baseSent + chunkProg.sentBytes)
+                            .coerceAtMost(imageSize.coerceAtLeast(baseSent + chunkProg.sentBytes))
+                        val snap = overallTracker.update(
+                            bytesDone = overallSent,
+                            phaseOverride = "$label • ${chunkProg.phase}"
+                        ).copy(
+                            chunkIndex = sub.chunkIndex,
+                            chunkCount = sub.estimatedTotalChunks
+                        )
                         onProgress(
                             TransferProgress(
-                                sentBytes = overallSent,
-                                totalBytes = maxOf(imageSize, overallSent),
-                                speedMBps = overallMbps,
-                                phase = "$label • ${chunkProg.phase}"
+                                sentBytes = snap.bytesDone,
+                                totalBytes = maxOf(imageSize, snap.bytesDone),
+                                speedMBps = snap.speedMBps,
+                                phase = snap.phase,
+                                etaSeconds = snap.etaSeconds,
+                                chunkIndex = sub.chunkIndex,
+                                chunkCount = sub.estimatedTotalChunks,
+                                formattedSummary = snap.formatSummary(includeChunk = true)
                             )
                         )
                     }

@@ -59,6 +59,7 @@ data class RomGsiUiState(
     val romFolderSelectedNames: Set<String> = emptySet(),
     val unlockRedFolderImages: Boolean = false,
     val romZipInspection: RomZipInspection? = null,
+    val romZipUri: Uri? = null,
     val romZipLoading: Boolean = false,
     val reviewPlan: InstallPlan? = null,
     val executingPlan: InstallPlan? = null,

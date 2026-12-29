@@ -3,10 +3,12 @@ package com.example.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,14 +31,17 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -55,12 +60,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,14 +80,27 @@ import com.example.core.model.OperationState
 import com.example.core.model.formatByteSize
 import com.example.core.mtk.SafetyTier
 import com.example.core.rom.RomZipType
+import com.example.core.root.BootImageInfo
+import com.example.core.storage.TextPreviewResult
+import com.example.core.storage.TextPreviewSource
+import com.example.core.storage.ZipTools
+import com.example.ui.components.LocalBottomBarClearance
+import com.example.ui.components.PayloadInspectorSheet
 import com.example.ui.components.TelemetryCard
+import com.example.ui.components.TextPreviewSheet
+import com.example.ui.components.ZipBrowserSheet
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAppearanceTokens
+import com.example.core.state.OpAction
+import com.example.core.state.OpGate
+import com.example.ui.components.OpGateReasonLine
 import com.example.ui.theme.LocalTelemetryColors
 import com.example.ui.theme.mtkCheckboxColors
 import com.example.ui.theme.mtkSwitchColors
 import com.example.ui.viewmodel.FitCheckLevel
 import com.example.ui.viewmodel.RomGsiUiState
+import kotlinx.coroutines.launch
+import java.io.File
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -113,60 +134,63 @@ fun RomGsiScreen(
     onDismissReviewPlan: () -> Unit,
     onDismissExecutionCard: () -> Unit,
     onCancelOp: () -> Unit,
+    onOpenSideloadShortcut: () -> Unit = {},
+    rootStockImage: BootImageInfo? = null,
+    rootPatchedImage: BootImageInfo? = null,
+    onPickRootStockImage: () -> Unit = {},
+    onPickRootPatchedImage: () -> Unit = {},
+    onPushRootStockToAdb: (File) -> Unit = {},
+    onBootRootPatchedTemp: (File) -> Unit = {},
+    onFlashRootPatchedToActiveSlot: (String, File, String?) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val sem = LocalTelemetryColors.current
     val tokens = LocalAppearanceTokens.current
     val isRunning = operationState is OperationState.Running
-    var subTab by rememberSaveable { mutableIntStateOf(0) } // 0=GSI, 1=ROM Folder, 2=ZIP Inspector
+    var subTab by rememberSaveable { mutableIntStateOf(0) } // 0=GSI, 1=ROM Folder, 2=ZIP/Payload, 3=Root Helper
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var showLogicalDialog by rememberSaveable { mutableStateOf(false) }
     var expandLogicalStep by rememberSaveable { mutableStateOf(false) }
+    var showZipBrowser by remember { mutableStateOf(false) }
+    var showPayloadInspector by remember { mutableStateOf(false) }
+    var metadataPreviewSource by remember { mutableStateOf<TextPreviewSource?>(null) }
 
-    val bottomPad = 16.dp + tokens.extraBottomPadding
+    val bottomPad = 16.dp + maxOf(tokens.extraBottomPadding, LocalBottomBarClearance.current)
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Sub-tab selector: [ GSI Image ] [ ROM Folder ] [ ZIP Inspector ]
-        Surface(
+        // Scrollable sub-tab selector so 4 tabs never clip at 360dp
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = tokens.horizontalGutterDp, vertical = 4.dp),
-            shape = RoundedCornerShape(10.dp),
-            color = sem.bottomBarBg,
-            border = BorderStroke(1.dp, sem.cardBorder)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                listOf("GSI Image", "ROM Folder", "ZIP Inspector").forEachIndexed { idx, label ->
-                    val active = subTab == idx
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(40.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { subTab = idx }
-                            .testTag("rom_subtab_$idx"),
-                        color = if (active) sem.blueContainer else Color.Transparent,
-                        border = if (active) BorderStroke(1.dp, sem.blue.copy(alpha = 0.65f)) else null,
-                        shape = RoundedCornerShape(8.dp)
+            listOf("GSI Image", "ROM Folder", "ZIP / Payload", "Root Helper").forEachIndexed { idx, label ->
+                val active = subTab == idx
+                Surface(
+                    modifier = Modifier
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { subTab = idx }
+                        .testTag("rom_subtab_$idx"),
+                    color = if (active) sem.blueContainer else sem.bottomBarBg,
+                    border = BorderStroke(1.dp, if (active) sem.blue.copy(alpha = 0.65f) else sem.cardBorder),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(horizontal = 14.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                            modifier = Modifier.padding(horizontal = 4.dp)
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                color = if (active) sem.blue else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) sem.blue else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
                     }
                 }
             }
@@ -658,10 +682,13 @@ fun RomGsiScreen(
 
                     // STEP 5: Review Install Plan & Execute
                     item {
-                        val canReview = state.gsiFile != null &&
-                            !state.gsiDecompressing &&
-                            state.gsiVariant?.compressedFormat?.supportedInApp != false &&
-                            !isRunning
+                        val gsiReviewGate = OpGate.evaluate(
+                            action = OpAction.REVIEW_GSI_PLAN,
+                            deviceMode = deviceMode,
+                            isBusy = isRunning || state.gsiDecompressing,
+                            hasRequiredFile = state.gsiFile != null &&
+                                state.gsiVariant?.compressedFormat?.supportedInApp != false
+                        )
                         TelemetryCard(title = "5. Review Install Plan & Execute", borderColor = sem.blue.copy(alpha = 0.5f)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -690,7 +717,7 @@ fun RomGsiScreen(
                             }
                             Button(
                                 onClick = onOpenReviewGsiPlan,
-                                enabled = canReview,
+                                enabled = gsiReviewGate.isAllowed,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(52.dp)
@@ -700,6 +727,7 @@ fun RomGsiScreen(
                                 Spacer(Modifier.width(8.dp))
                                 Text("Review Install Plan", fontWeight = FontWeight.Bold)
                             }
+                            OpGateReasonLine(gate = gsiReviewGate)
                         }
                     }
 
@@ -821,9 +849,15 @@ fun RomGsiScreen(
                                     }
                                 }
 
+                                val romReviewGate = OpGate.evaluate(
+                                    action = OpAction.REVIEW_ROM_FOLDER_PLAN,
+                                    deviceMode = deviceMode,
+                                    isBusy = isRunning,
+                                    hasRequiredFile = state.romFolderSelectedNames.isNotEmpty()
+                                )
                                 Button(
                                     onClick = onOpenReviewRomFolderPlan,
-                                    enabled = state.romFolderSelectedNames.isNotEmpty() && !isRunning,
+                                    enabled = romReviewGate.isAllowed,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(50.dp)
@@ -831,6 +865,7 @@ fun RomGsiScreen(
                                 ) {
                                     Text("Review ROM Install Plan (${state.romFolderSelectedNames.size})", fontWeight = FontWeight.Bold)
                                 }
+                                OpGateReasonLine(gate = romReviewGate)
                             }
                         }
                     }
@@ -844,7 +879,7 @@ fun RomGsiScreen(
                     }
                 }
 
-                else -> {
+                2 -> {
                     // ZIP INSPECTOR SUB-TAB
                     item {
                         TelemetryCard(title = "Streaming ROM ZIP Inspector", borderColor = sem.cardBorder) {
@@ -925,13 +960,119 @@ fun RomGsiScreen(
                                 if (zip.executionNote.isNotBlank()) {
                                     WarningNoteBanner(zip.executionNote, sem.warning)
                                 }
+
+                                if (state.romZipUri != null) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { showZipBrowser = true },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                                .testTag("rom_zip_browse_button")
+                                        ) {
+                                            Icon(Icons.Rounded.FolderZip, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Browse ZIP", maxLines = 1, fontSize = 12.sp)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                val zUri = state.romZipUri
+                                                scope.launch {
+                                                    val res = ZipTools.readEntryTextPreview(
+                                                        resolver = context.contentResolver,
+                                                        localFile = null,
+                                                        uri = zUri,
+                                                        entryName = "META-INF/com/android/metadata"
+                                                    )
+                                                    val txt = when (res) {
+                                                        is TextPreviewResult.TextChunk -> res.text
+                                                        is TextPreviewResult.Binary -> res.reason
+                                                        is TextPreviewResult.Error -> "metadata not found (${res.message})."
+                                                    }
+                                                    metadataPreviewSource = TextPreviewSource.InMemoryText(
+                                                        text = txt,
+                                                        displayName = "META-INF/com/android/metadata"
+                                                    )
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                                .testTag("rom_zip_preview_metadata_button")
+                                        ) {
+                                            Icon(Icons.Rounded.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Metadata", maxLines = 1, fontSize = 12.sp)
+                                        }
+                                    }
+                                    if (state.romZipUri?.scheme == "file" && !state.romZipUri.path.isNullOrBlank()) {
+                                        OutlinedButton(
+                                            onClick = { showPayloadInspector = true },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(48.dp)
+                                                .testTag("rom_zip_inspect_payload_button")
+                                        ) {
+                                            Icon(Icons.Rounded.Memory, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Inspect payload.bin (CrAU)", fontSize = 12.sp)
+                                        }
+                                    }
+                                }
                             }
                         }
+                    }
+                }
+
+                3 -> {
+                    item {
+                        RootPatchCard(
+                            deviceMode = deviceMode,
+                            isBusy = isRunning,
+                            targetSlot = state.targetSlot,
+                            stockImage = rootStockImage,
+                            patchedImage = rootPatchedImage,
+                            onPickStockImage = onPickRootStockImage,
+                            onPickPatchedImage = onPickRootPatchedImage,
+                            onPushStockToAdb = onPushRootStockToAdb,
+                            onBootPatchedTemp = onBootRootPatchedTemp,
+                            onFlashPatchedToActiveSlot = onFlashRootPatchedToActiveSlot
+                        )
                     }
                 }
             }
         }
     }
+
+    if (showZipBrowser && state.romZipInspection != null && state.romZipUri != null) {
+        ZipBrowserSheet(
+            visible = true,
+            displayName = state.romZipInspection.fileName,
+            localFile = null,
+            uri = state.romZipUri,
+            hasAllFilesAccess = false,
+            onDismiss = { showZipBrowser = false }
+        )
+    }
+
+    if (showPayloadInspector && state.romZipUri?.scheme == "file" && !state.romZipUri.path.isNullOrBlank()) {
+        PayloadInspectorSheet(
+            visible = true,
+            sourceFile = File(state.romZipUri.path!!),
+            deviceMode = deviceMode,
+            onOpenSideloadShortcut = onOpenSideloadShortcut,
+            onDismiss = { showPayloadInspector = false }
+        )
+    }
+
+    TextPreviewSheet(
+        title = metadataPreviewSource?.displayName.orEmpty(),
+        source = metadataPreviewSource,
+        onDismiss = { metadataPreviewSource = null }
+    )
 
     state.reviewPlan?.let { plan ->
         ReviewInstallPlanSheet(

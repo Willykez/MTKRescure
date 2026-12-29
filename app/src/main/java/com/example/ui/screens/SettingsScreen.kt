@@ -37,11 +37,13 @@ import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Style
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -59,6 +61,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -113,10 +119,14 @@ fun SettingsScreen(
     onRequestAllFilesAccess: () -> Unit,
     onClearRecentFiles: () -> Unit,
     onResetAppearanceDefaults: () -> Unit,
+    adbKeyFingerprint: String = "",
+    onResetAdbKey: () -> Unit = {},
+    onOpenSetup: () -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onClose)
+    var showResetAdbConfirm by remember { mutableStateOf(false) }
 
     val sem = LocalTelemetryColors.current
     val haptics = LocalHapticFeedback.current
@@ -658,6 +668,67 @@ fun SettingsScreen(
                     }
                 }
 
+                // === ADB RSA-2048 KEY ===
+                if (adbKeyFingerprint.isNotBlank()) {
+                    MtkSurfaceCard(borderColor = sem.cardBorder) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Rounded.Key, contentDescription = null, tint = sem.okTeal, modifier = Modifier.size(18.dp))
+                                Text(
+                                    text = "USB ADB RSA-2048 Key",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = sem.textPrimary
+                                )
+                            }
+                            Text(
+                                text = "Stored app-private in filesDir/adb_keys/. SHA-256 fingerprint:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = sem.textSecondary
+                            )
+                            Text(
+                                text = adbKeyFingerprint,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 10.sp,
+                                color = sem.okTeal
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    tick()
+                                    showResetAdbConfirm = true
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, sem.warning.copy(alpha = 0.5f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = sem.warning),
+                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("settings_reset_adb_key_button")
+                            ) {
+                                Text("Reset ADB Key", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+
+                // === SETUP & DEVICE READINESS ===
+                OutlinedButton(
+                    onClick = {
+                        tick()
+                        onOpenSetup()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("settings_open_setup_button")
+                ) {
+                    Icon(Icons.Rounded.Usb, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Setup & Device Readiness", fontWeight = FontWeight.SemiBold)
+                }
+
                 // === RESET APPEARANCE DEFAULTS ===
                 OutlinedButton(
                     onClick = {
@@ -680,6 +751,30 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(16.dp))
             }
         }
+    }
+
+    if (showResetAdbConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetAdbConfirm = false },
+            containerColor = sem.surfaceElevated,
+            titleContentColor = sem.textPrimary,
+            textContentColor = sem.textSecondary,
+            title = { Text("Reset ADB Keypair?") },
+            text = { Text("Generates a new app-private RSA-2048 keypair. Target devices will prompt 'Allow USB debugging' again.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showResetAdbConfirm = false
+                    onResetAdbKey()
+                }) {
+                    Text("Reset Key", color = sem.warning, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetAdbConfirm = false }) {
+                    Text("Cancel", color = sem.textSecondary)
+                }
+            }
+        )
     }
 }
 

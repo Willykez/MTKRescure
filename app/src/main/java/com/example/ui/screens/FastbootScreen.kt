@@ -79,6 +79,10 @@ import com.example.ui.components.TelemetryCard
 import com.example.ui.components.TelemetryKeyValue
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAppearanceTokens
+import com.example.core.state.OpAction
+import com.example.core.state.OpGate
+import com.example.core.usb.UsbTransport
+import com.example.ui.components.OpGateReasonLine
 import com.example.ui.theme.LocalTelemetryColors
 import com.example.ui.theme.MtkEmerald
 import com.example.ui.theme.MtkEmeraldActionBrush
@@ -524,6 +528,7 @@ fun FastbootScreen(
                         .clip(RoundedCornerShape(6.dp))
                 )
                 val speedLine = when {
+                    activeProgress != null && activeProgress.formattedSummary.isNotBlank() -> activeProgress.formattedSummary
                     activeProgress != null && activeProgress.speedMBps > 0.0 -> {
                         val eta = remainingSec?.let { s -> " • %d:%02d remaining".format(s / 60, s % 60) } ?: ""
                         "%.1f MB/s%s".format(activeProgress.speedMBps, eta)
@@ -564,20 +569,35 @@ fun FastbootScreen(
                         Text("STOP / CANCEL FLASH", fontWeight = FontWeight.Bold)
                     }
                 } else {
-                    val flashEnabled = state.pickedImage != null && (!state.dataSafeMode || !targetIsProtected)
+                    val unlockedState = state.vars["unlocked"]?.lowercase()?.let {
+                        when (it) {
+                            "yes", "true", "1" -> true
+                            "no", "false", "0" -> false
+                            else -> null
+                        }
+                    }
+                    val flashGate = OpGate.evaluate(
+                        action = OpAction.FLASH_SINGLE_PARTITION,
+                        deviceMode = deviceMode,
+                        isBusy = isRunning,
+                        unlocked = unlockedState,
+                        hasRequiredFile = state.pickedImage != null,
+                        dataSafeMode = state.dataSafeMode,
+                        targetIsProtected = targetIsProtected
+                    )
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(52.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(
-                                if (flashEnabled) MtkEmeraldActionBrush
+                                if (flashGate.isAllowed) MtkEmeraldActionBrush
                                 else androidx.compose.ui.graphics.SolidColor(sem.slateButton)
                             )
                     ) {
                         Button(
                             onClick = onFlash,
-                            enabled = flashEnabled,
+                            enabled = flashGate.isAllowed,
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Color.Transparent,
@@ -598,16 +618,23 @@ fun FastbootScreen(
                             )
                         }
                     }
+                    OpGateReasonLine(gate = flashGate)
                 }
 
+                val rebootGate = OpGate.evaluate(
+                    action = OpAction.REBOOT_FASTBOOTD,
+                    deviceMode = deviceMode,
+                    isBusy = isRunning
+                )
                 OutlinedButton(
                     onClick = { onRebootCommand("reboot-fastboot") },
-                    enabled = !isRunning,
+                    enabled = rebootGate.isAllowed,
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, sem.cardBorder),
                     colors = ButtonDefaults.outlinedButtonColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        contentColor = MaterialTheme.colorScheme.onSurface
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        disabledContentColor = sem.textMuted
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -620,6 +647,7 @@ fun FastbootScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
+                OpGateReasonLine(gate = rebootGate)
             }
         }
 

@@ -87,28 +87,19 @@ fun MtkSurfaceCard(
         VisualSkin.TELEMETRY_CRISP -> MaterialTheme.colorScheme.surfaceContainer
     }
 
-    val cardModifier = when (skin) {
-        VisualSkin.TRANSLUCENT_GLASS -> {
-            val edgeColor = borderColor ?: sem.cardBorder
-            val glassBorderBrush = Brush.linearGradient(
-                colors = listOf(
-                    sem.glassHighlight,
-                    edgeColor.copy(alpha = if (sem.isDark) 0.55f else 0.75f),
-                    edgeColor.copy(alpha = if (sem.isDark) 0.28f else 0.45f)
-                )
-            )
-            modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(resolvedBg, shape)
-                .border(width = 1.dp, brush = glassBorderBrush, shape = shape)
-        }
-        else -> modifier.fillMaxWidth()
-    }
-
     if (skin == VisualSkin.TRANSLUCENT_GLASS) {
         CompositionLocalProvider(LocalContentColor provides sem.textPrimary) {
-            Column(modifier = cardModifier.padding(effectivePadding)) {
+            Column(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .liquidGlassSurface(
+                        shape = shape,
+                        borderColor = borderColor,
+                        containerColor = containerColor,
+                        preferredGlassAlpha = if (sem.isDark) 0.72f else 0.84f
+                    )
+                    .padding(effectivePadding)
+            ) {
                 CardHeaderIfNeeded(
                     title = title,
                     icon = icon,
@@ -131,7 +122,7 @@ fun MtkSurfaceCard(
             else -> if (sem.isDark) 1.dp else 0.dp
         }
         Surface(
-            modifier = cardModifier,
+            modifier = modifier.fillMaxWidth(),
             shape = shape,
             color = resolvedBg,
             contentColor = sem.textPrimary,

@@ -67,6 +67,8 @@ fun MonitorHeroCanvas(
         DeviceMode.PRELOADER -> sem.okTeal
         DeviceMode.FASTBOOT -> sem.ok
         DeviceMode.FASTBOOTD -> sem.blue
+        DeviceMode.QUALCOMM_EDL -> sem.warning
+        DeviceMode.ADB, DeviceMode.ADB_RECOVERY, DeviceMode.ADB_SIDELOAD -> sem.indigo
         DeviceMode.UNKNOWN_USB -> sem.warning
         DeviceMode.DISCONNECTED -> Color(0xFF475569)
     }
@@ -75,6 +77,8 @@ fun MonitorHeroCanvas(
         DeviceMode.PRELOADER -> sem.blue
         DeviceMode.FASTBOOT -> sem.okTeal
         DeviceMode.FASTBOOTD -> sem.indigo
+        DeviceMode.QUALCOMM_EDL -> sem.warningDeep
+        DeviceMode.ADB, DeviceMode.ADB_RECOVERY, DeviceMode.ADB_SIDELOAD -> sem.blue
         DeviceMode.UNKNOWN_USB -> sem.warningDeep
         DeviceMode.DISCONNECTED -> Color(0xFF334155)
     }
@@ -95,11 +99,14 @@ fun MonitorHeroCanvas(
         label = "halo_alpha"
     )
 
-    val chipLabel = when {
-        mode == DeviceMode.BROM -> "BROM"
-        mode == DeviceMode.PRELOADER -> "PRELOADER"
-        mode == DeviceMode.FASTBOOT -> "FASTBOOT"
-        mode == DeviceMode.FASTBOOTD -> "FASTBOOTD"
+    val chipLabel = when (mode) {
+        DeviceMode.BROM -> "BROM"
+        DeviceMode.PRELOADER -> "PRELOADER"
+        DeviceMode.FASTBOOT -> "FASTBOOT"
+        DeviceMode.FASTBOOTD -> "FASTBOOTD"
+        DeviceMode.QUALCOMM_EDL -> "EDL 9008"
+        DeviceMode.ADB -> "ADB"
+        DeviceMode.ADB_SIDELOAD -> "SIDELOAD"
         else -> "MTK USB"
     }
 

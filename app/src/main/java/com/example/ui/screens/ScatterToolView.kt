@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -71,6 +72,11 @@ import com.example.ui.components.OperationStatusBanner
 import com.example.ui.components.TelemetryCard
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAppearanceTokens
+import com.example.core.state.OpAction
+import com.example.core.state.OpGate
+import com.example.ui.components.LazyListFastScroll
+import com.example.ui.components.LocalBottomBarClearance
+import com.example.ui.components.OpGateReasonLine
 import com.example.ui.theme.LocalTelemetryColors
 import com.example.ui.theme.MtkEmerald
 import com.example.ui.theme.MtkEmeraldActionBrush
@@ -105,14 +111,36 @@ fun ScatterToolView(
     val isRunning = operationState is OperationState.Running
 
     val tokens = LocalAppearanceTokens.current
+    val bottomClearance = maxOf(tokens.extraBottomPadding, LocalBottomBarClearance.current)
+    val listState = rememberLazyListState()
+    val visiblePartitions = state.filteredPartitions
+    val headerItemsCount = (if (operationState !is OperationState.Idle) 1 else 0) +
+        1 + // Scatter source card
+        (if (state.result != null) 3 else 0) // Identity + Flash mode + Filter bar
     Box(modifier = modifier.fillMaxSize()) {
+        LazyListFastScroll(
+            listState = listState,
+            itemCount = visiblePartitions.size,
+            bottomInset = 92.dp + bottomClearance,
+            headerOffsetItems = headerItemsCount,
+            bubbleText = { idx -> visiblePartitions.getOrNull(idx)?.name ?: "" },
+            bubbleDotColor = { idx ->
+                when (visiblePartitions.getOrNull(idx)?.tier) {
+                    SafetyTier.GREEN -> sem.ok
+                    SafetyTier.YELLOW -> sem.warning
+                    SafetyTier.RED -> sem.danger
+                    null -> null
+                }
+            }
+        ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 start = tokens.horizontalGutterDp,
                 end = tokens.horizontalGutterDp,
                 top = 8.dp,
-                bottom = 92.dp + tokens.extraBottomPadding
+                bottom = 92.dp + bottomClearance
             ),
             verticalArrangement = Arrangement.spacedBy(tokens.sectionSpacingDp)
         ) {
@@ -460,6 +488,7 @@ fun ScatterToolView(
                 }
             }
         }
+        }
 
         // Sticky Bottom Action Bar directly above NavigationBar (inside Scaffold innerPadding)
         if (state.result != null) {
@@ -467,11 +496,17 @@ fun ScatterToolView(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(bottom = tokens.extraBottomPadding),
+                    .padding(bottom = bottomClearance),
                 color = sem.bottomBarBg,
                 border = BorderStroke(1.dp, sem.bottomBarDivider),
                 shadowElevation = 6.dp
             ) {
+                val reviewGate = OpGate.evaluate(
+                    action = OpAction.SCATTER_REVIEW_FLASH,
+                    deviceMode = deviceMode,
+                    isBusy = isRunning,
+                    hasRequiredFile = state.selectedCount > 0
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -493,35 +528,37 @@ fun ScatterToolView(
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        OpGateReasonLine(gate = reviewGate, centered = false)
                     }
                     Spacer(modifier = Modifier.width(10.dp))
-                    val enabled = state.selectedCount > 0 && !isRunning
-                    Box(
-                        modifier = Modifier
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(
-                                if (enabled) MtkEmeraldActionBrush
-                                else androidx.compose.ui.graphics.SolidColor(sem.slateButton)
-                            )
-                    ) {
-                        Button(
-                            onClick = onReviewFlash,
-                            enabled = enabled,
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color.Transparent,
-                                contentColor = contrastForeground(MtkEmerald),
-                                disabledContainerColor = Color.Transparent,
-                                disabledContentColor = sem.textMuted
-                            ),
+                    Column(horizontalAlignment = Alignment.End) {
+                        Box(
                             modifier = Modifier
                                 .height(48.dp)
-                                .testTag("review_scatter_flash_button")
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (reviewGate.isAllowed) MtkEmeraldActionBrush
+                                    else androidx.compose.ui.graphics.SolidColor(sem.slateButton)
+                                )
                         ) {
-                            Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("REVIEW FLASH", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+                            Button(
+                                onClick = onReviewFlash,
+                                enabled = reviewGate.isAllowed,
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color.Transparent,
+                                    contentColor = contrastForeground(MtkEmerald),
+                                    disabledContainerColor = Color.Transparent,
+                                    disabledContentColor = sem.textMuted
+                                ),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("review_scatter_flash_button")
+                            ) {
+                                Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("REVIEW FLASH", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+                            }
                         }
                     }
                 }

@@ -34,11 +34,13 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -86,33 +88,11 @@ import com.example.ui.theme.LocalAppearanceTokens
 import com.example.ui.theme.LocalTelemetryColors
 import com.example.ui.theme.contrastForeground
 import com.example.ui.theme.mtkTextFieldColors
+import com.example.core.terminal.ConsoleCommands
 import kotlinx.coroutines.launch
 
-private val READ_INFO_CHIPS = listOf(
-    "getvar all",
-    "getvar product",
-    "getvar unlocked",
-    "getvar current-slot",
-    "getvar is-userspace",
-    "getvar max-download-size",
-    "getvar secure",
-    "flashing get_unlock_ability"
-)
-
-private val ACTION_CHIPS = listOf(
-    "boot ",
-    "flash vendor_boot ",
-    "flash boot ",
-    "flash recovery ",
-    "flash vbmeta ",
-    "set_active a",
-    "set_active b",
-    "reboot bootloader",
-    "reboot fastboot",
-    "reboot recovery",
-    "ls",
-    "devices"
-)
+private val READ_INFO_CHIPS: List<String> get() = ConsoleCommands.READ_INFO_CHIPS
+private val ACTION_CHIPS: List<String> get() = ConsoleCommands.ACTION_CHIPS
 
 @Composable
 fun TerminalScreen(
@@ -132,6 +112,8 @@ fun TerminalScreen(
     onCancelRunning: () -> Unit,
     onRescanUsb: () -> Unit,
     onRebootCommand: (String) -> Unit,
+    adbAwaitingAuthMessage: String? = null,
+    onOpenTargetFiles: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val sem = LocalTelemetryColors.current
@@ -170,9 +152,10 @@ fun TerminalScreen(
     }
 
     val isFbConnected = snapshot.mode == DeviceMode.FASTBOOT || snapshot.mode == DeviceMode.FASTBOOTD
+    val isAdbMode = snapshot.mode.isAdbFamily
     val statusColor = when {
-        isFbConnected -> sem.okTeal
-        snapshot.isConnected -> sem.warning
+        isFbConnected || (isAdbMode && snapshot.isConnected) -> sem.okTeal
+        snapshot.isConnected || isAdbMode -> sem.warning
         else -> sem.danger
     }
     val showQuickAttachPrompt = remember(inputText, attachedFiles.size) {
@@ -282,6 +265,31 @@ fun TerminalScreen(
             }
         }
 
+        if (!adbAwaitingAuthMessage.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = sem.warningContainer,
+                border = BorderStroke(1.dp, sem.warning.copy(alpha = 0.6f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = adbAwaitingAuthMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = sem.warning,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(onClick = onCancelRunning) {
+                        Text("Cancel", color = sem.warning, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
         if (subView == 0) {
             // Sleek DEVICE Sub-Tab
             Column(
@@ -325,6 +333,25 @@ fun TerminalScreen(
                     TerminalDeviceRow("Serial", snapshot.serialNumber?.takeIf { it.isNotBlank() } ?: "—")
                     TerminalDeviceRow("Mode", snapshot.mode.label)
                     TerminalDeviceRow("Working Dir", cwd.substringAfterLast('/').ifBlank { cwd })
+                    if (isAdbMode) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Button(
+                            onClick = onOpenTargetFiles,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = sem.blue,
+                                contentColor = contrastForeground(sem.blue)
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("terminal_device_target_files")
+                        ) {
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (snapshot.mode == DeviceMode.ADB_SIDELOAD) "Open ADB Sideload" else "Browse Target Files (ADB)",
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
 
                 TelemetryCard(
@@ -482,7 +509,9 @@ fun TerminalScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    READ_INFO_CHIPS.forEach { cmd ->
+                    val activeReadChips = if (isAdbMode) ConsoleCommands.ADB_READ_CHIPS else READ_INFO_CHIPS
+                    val activeActionChips = if (isAdbMode) ConsoleCommands.ADB_ACTION_CHIPS else ACTION_CHIPS
+                    activeReadChips.forEach { cmd ->
                         QuickCmdChip(
                             label = cmd,
                             accent = sem.blue,
@@ -496,7 +525,7 @@ fun TerminalScreen(
                             .height(22.dp)
                             .background(sem.cardBorder)
                     )
-                    ACTION_CHIPS.forEach { cmd ->
+                    activeActionChips.forEach { cmd ->
                         QuickCmdChip(
                             label = cmd.trim(),
                             accent = sem.okTeal,

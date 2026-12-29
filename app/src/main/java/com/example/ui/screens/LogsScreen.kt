@@ -81,6 +81,10 @@ import com.example.core.model.LogLevel
 import com.example.ui.components.FinalAttemptBanner
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAppearanceTokens
+import com.example.core.diagnostics.CrashReportInfo
+import com.example.ui.components.CrashReportBanner
+import com.example.ui.components.LazyListFastScroll
+import com.example.ui.components.LocalBottomBarClearance
 import com.example.ui.theme.LocalTelemetryColors
 import com.example.ui.theme.contrastForeground
 import com.example.ui.theme.mtkTextFieldColors
@@ -97,6 +101,8 @@ fun LogsScreen(
     autoScrollEnabled: Boolean,
     exportTextProvider: () -> String,
     exportAttemptReportProvider: (Long?) -> String,
+    unreadCrashReport: CrashReportInfo? = null,
+    onDismissCrashReport: () -> Unit = {},
     onExportLogs: () -> Unit,
     onClearLogs: () -> Unit,
     modifier: Modifier = Modifier
@@ -183,6 +189,7 @@ fun LogsScreen(
         }
     }
 
+    val bottomClearance = maxOf(tokens.extraBottomPadding, LocalBottomBarClearance.current)
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -190,10 +197,17 @@ fun LogsScreen(
                 start = tokens.horizontalGutterDp,
                 end = tokens.horizontalGutterDp,
                 top = 6.dp,
-                bottom = 6.dp + tokens.extraBottomPadding
+                bottom = 6.dp + bottomClearance
             ),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+
+        if (unreadCrashReport != null) {
+            CrashReportBanner(
+                report = unreadCrashReport,
+                onDismiss = onDismissCrashReport
+            )
+        }
 
         // Row 1: Attempt History Switcher + Wrap toggle + A- / A+ Font Stepper
         Row(
@@ -408,61 +422,70 @@ fun LogsScreen(
                     )
                 }
             } else {
-                SelectionContainer {
-                    LazyColumn(
-                        state = listState,
-                        contentPadding = PaddingValues(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        items(filtered, key = { it.sequence }) { entry ->
-                            val accent = when (entry.level) {
-                                LogLevel.TX -> sem.blue
-                                LogLevel.RX -> sem.okTeal
-                                LogLevel.INFO -> sem.mutedText
-                                LogLevel.WARN -> sem.warning
-                                LogLevel.ERR -> sem.danger
-                                LogLevel.CANCEL -> sem.warning
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(
-                                        when (entry.level) {
-                                            LogLevel.ERR -> sem.dangerContainer.copy(alpha = 0.28f)
-                                            LogLevel.CANCEL, LogLevel.WARN -> sem.warningContainer.copy(alpha = 0.16f)
-                                            else -> Color.Transparent
-                                        }
-                                    )
-                                    .padding(vertical = 2.dp),
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(3.dp)
-                                        .height(16.dp)
-                                        .background(accent, RoundedCornerShape(2.dp))
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                val content = "${entry.timeText}  ${entry.code}  ${entry.source}  ${entry.message}"
-                                val textModifier = if (wrapLines) {
-                                    Modifier.weight(1f)
-                                } else {
-                                    Modifier
-                                        .weight(1f)
-                                        .horizontalScroll(rememberScrollState())
+                LazyListFastScroll(
+                    listState = listState,
+                    itemCount = filtered.size,
+                    bottomInset = if (isScrolledUp) 62.dp else 8.dp,
+                    bubbleText = { idx ->
+                        filtered.getOrNull(idx)?.timeText?.substringBefore('.') ?: ""
+                    }
+                ) {
+                    SelectionContainer {
+                        LazyColumn(
+                            state = listState,
+                            contentPadding = PaddingValues(start = 10.dp, end = 20.dp, top = 10.dp, bottom = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(filtered, key = { it.sequence }) { entry ->
+                                val accent = when (entry.level) {
+                                    LogLevel.TX -> sem.blue
+                                    LogLevel.RX -> sem.okTeal
+                                    LogLevel.INFO -> sem.mutedText
+                                    LogLevel.WARN -> sem.warning
+                                    LogLevel.ERR -> sem.danger
+                                    LogLevel.CANCEL -> sem.warning
                                 }
-                                Text(
-                                    text = content,
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontSize = fontSizeSp.sp,
-                                    lineHeight = (fontSizeSp + 4.5f).sp,
-                                    color = if (entry.level == LogLevel.INFO) MaterialTheme.colorScheme.onSurface else accent,
-                                    maxLines = if (wrapLines) Int.MAX_VALUE else 1,
-                                    softWrap = wrapLines,
-                                    modifier = textModifier
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(
+                                            when (entry.level) {
+                                                LogLevel.ERR -> sem.dangerContainer.copy(alpha = 0.28f)
+                                                LogLevel.CANCEL, LogLevel.WARN -> sem.warningContainer.copy(alpha = 0.16f)
+                                                else -> Color.Transparent
+                                            }
+                                        )
+                                        .padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(3.dp)
+                                            .height(16.dp)
+                                            .background(accent, RoundedCornerShape(2.dp))
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    val content = "${entry.timeText}  ${entry.code}  ${entry.source}  ${entry.message}"
+                                    val textModifier = if (wrapLines) {
+                                        Modifier.weight(1f)
+                                    } else {
+                                        Modifier
+                                            .weight(1f)
+                                            .horizontalScroll(rememberScrollState())
+                                    }
+                                    Text(
+                                        text = content,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = fontSizeSp.sp,
+                                        lineHeight = (fontSizeSp + 4.5f).sp,
+                                        color = if (entry.level == LogLevel.INFO) MaterialTheme.colorScheme.onSurface else accent,
+                                        maxLines = if (wrapLines) Int.MAX_VALUE else 1,
+                                        softWrap = wrapLines,
+                                        modifier = textModifier
+                                    )
+                                }
                             }
                         }
                     }

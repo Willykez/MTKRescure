@@ -1,5 +1,6 @@
 package com.example.core.fastboot
 
+import com.example.core.terminal.ConsoleCommands
 import java.util.Locale
 
 sealed interface ParsedTerminalCommand {
@@ -40,86 +41,9 @@ sealed interface ParsedTerminalCommand {
 }
 
 object FastbootCommandParser {
-    val HELP_TEXT: String = """
-        USB FASTBOOT COMMANDS
-          getvar all | getvar <name>
-          boot <file.img>
-          flash [--disable-verity] [--disable-verification] <partition> <file.img>
-          erase <partition>
-          set_active a | b
-          continue
-          reboot [bootloader | fastboot | recovery]
-          powerdown
-          oem <args>
-          snapshot-update cancel | merge
-          create-logical-partition <name> <size>
-          delete-logical-partition <name>
-          resize-logical-partition <name> <size>
-          flashing get_unlock_ability | unlock | unlock_critical | lock
+    val HELP_TEXT: String get() = ConsoleCommands.buildHelpText()
 
-        LOCAL FILE & UTILITY COMMANDS
-          ls [dir]            List files in current directory
-          cd [dir | sd | ..]  Change directory (supports microSD/USB)
-          pwd                 Show current directory
-          drives              List mounted internal & microSD/USB drives
-          inspect <file>      Inspect header magic & size
-          hash <file>         Compute streaming SHA-256
-          attach              Open in-app file browser
-          devices             Show connected USB target
-          history             Show recent command history
-          clear               Clear terminal output
-          help                Show this reference
-
-        Tip: Leading 'fastboot' is optional. Oversized images auto-split via SparseSplitter when max-download-size is known.
-    """.trimIndent()
-
-    val COMPLETION_VOCABULARY: List<String> = listOf(
-        "getvar all",
-        "getvar product",
-        "getvar unlocked",
-        "getvar current-slot",
-        "getvar is-userspace",
-        "getvar max-download-size",
-        "getvar secure",
-        "getvar slot-count",
-        "boot ",
-        "flash boot ",
-        "flash vendor_boot ",
-        "flash recovery ",
-        "flash vbmeta ",
-        "flash --disable-verity --disable-verification vbmeta ",
-        "erase ",
-        "set_active a",
-        "set_active b",
-        "continue",
-        "reboot",
-        "reboot bootloader",
-        "reboot fastboot",
-        "reboot recovery",
-        "powerdown",
-        "oem ",
-        "snapshot-update cancel",
-        "snapshot-update merge",
-        "create-logical-partition ",
-        "delete-logical-partition ",
-        "resize-logical-partition ",
-        "flashing get_unlock_ability",
-        "flashing unlock",
-        "flashing unlock_critical",
-        "flashing lock",
-        "ls",
-        "cd ",
-        "cd sd",
-        "pwd",
-        "drives",
-        "inspect ",
-        "hash ",
-        "attach",
-        "devices",
-        "history",
-        "clear",
-        "help"
-    )
+    val COMPLETION_VOCABULARY: List<String> get() = ConsoleCommands.COMPLETION_VOCABULARY
 
     fun tokenize(input: String): List<String> {
         val tokens = mutableListOf<String>()

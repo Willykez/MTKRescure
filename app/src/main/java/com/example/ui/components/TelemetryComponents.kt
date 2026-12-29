@@ -125,6 +125,8 @@ fun ModeBadge(
         DeviceMode.PRELOADER -> sem.warningContainer to sem.warning
         DeviceMode.FASTBOOT -> sem.okContainer to sem.ok
         DeviceMode.FASTBOOTD -> sem.cancelContainer to sem.cancel
+        DeviceMode.QUALCOMM_EDL -> sem.warningContainer to sem.warning
+        DeviceMode.ADB, DeviceMode.ADB_RECOVERY, DeviceMode.ADB_SIDELOAD -> sem.blueContainer to sem.blue
         DeviceMode.UNKNOWN_USB -> MaterialTheme.colorScheme.surfaceContainerHigh to MaterialTheme.colorScheme.onSurfaceVariant
         DeviceMode.DISCONNECTED -> MaterialTheme.colorScheme.surfaceContainerHigh to MaterialTheme.colorScheme.onSurfaceVariant
     }

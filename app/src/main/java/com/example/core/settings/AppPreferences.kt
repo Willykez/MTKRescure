@@ -83,7 +83,8 @@ data class AppAppearanceState(
     val logFontScaleSp: Float = 11f,
     val motionLevel: MotionLevel = MotionLevel.FULL,
     val hapticsEnabled: Boolean = true,
-    val handshakeTimeout: HandshakeTimeoutOption = HandshakeTimeoutOption.S60
+    val handshakeTimeout: HandshakeTimeoutOption = HandshakeTimeoutOption.S60,
+    val hasCompletedSetup: Boolean = false
 )
 
 class AppPreferences(context: Context) {
@@ -107,7 +108,8 @@ class AppPreferences(context: Context) {
             handshakeTimeout = enumOrDefault(
                 prefs.getString(KEY_HANDSHAKE_TIMEOUT, null),
                 HandshakeTimeoutOption.S60
-            )
+            ),
+            hasCompletedSetup = prefs.getBoolean(KEY_SETUP_COMPLETED, false)
         )
     }
 
@@ -143,10 +145,15 @@ class AppPreferences(context: Context) {
     fun setMotionLevel(level: MotionLevel) = update { it.copy(motionLevel = level) }
     fun setHapticsEnabled(enabled: Boolean) = update { it.copy(hapticsEnabled = enabled) }
     fun setHandshakeTimeout(option: HandshakeTimeoutOption) = update { it.copy(handshakeTimeout = option) }
+    fun setHasCompletedSetup(completed: Boolean) = update { it.copy(hasCompletedSetup = completed) }
 
     fun resetAppearanceDefaults() {
         val currentTimeout = _state.value.handshakeTimeout
-        val defaults = AppAppearanceState(handshakeTimeout = currentTimeout)
+        val currentSetup = _state.value.hasCompletedSetup
+        val defaults = AppAppearanceState(
+            handshakeTimeout = currentTimeout,
+            hasCompletedSetup = currentSetup
+        )
         _state.value = defaults
         persist(defaults)
     }
@@ -164,6 +171,7 @@ class AppPreferences(context: Context) {
             .putString(KEY_MOTION_LEVEL, s.motionLevel.name)
             .putBoolean(KEY_HAPTICS, s.hapticsEnabled)
             .putString(KEY_HANDSHAKE_TIMEOUT, s.handshakeTimeout.name)
+            .putBoolean(KEY_SETUP_COMPLETED, s.hasCompletedSetup)
             .apply()
     }
 
@@ -185,5 +193,6 @@ class AppPreferences(context: Context) {
         private const val KEY_MOTION_LEVEL = "motion_level"
         private const val KEY_HAPTICS = "haptics_enabled"
         private const val KEY_HANDSHAKE_TIMEOUT = "handshake_timeout"
+        private const val KEY_SETUP_COMPLETED = "has_completed_setup"
     }
 }

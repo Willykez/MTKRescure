@@ -52,6 +52,10 @@ import com.example.ui.components.OperationStatusBanner
 import com.example.ui.components.TelemetryCard
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAppearanceTokens
+import com.example.core.state.GateResult
+import com.example.core.state.OpAction
+import com.example.core.state.OpGate
+import com.example.ui.components.OpGateReasonLine
 import com.example.ui.theme.LocalTelemetryColors
 
 @Composable
@@ -200,14 +204,20 @@ fun AbSlotsView(
                     }
                 }
                 item {
+                    val refreshGate = OpGate.evaluate(
+                        action = OpAction.READ_FASTBOOT_VARS,
+                        deviceMode = deviceMode,
+                        isBusy = isRunning
+                    )
                     OutlinedButton(
                         onClick = onRefresh,
-                        enabled = !isRunning,
+                        enabled = refreshGate.isAllowed,
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, if (inFastboot) sem.okTeal.copy(alpha = 0.7f) else sem.cardBorder),
                         colors = ButtonDefaults.outlinedButtonColors(
                             containerColor = if (inFastboot) sem.okContainer else sem.slateButton,
-                            contentColor = if (inFastboot) sem.okTeal else MaterialTheme.colorScheme.onSurface
+                            contentColor = if (inFastboot) sem.okTeal else MaterialTheme.colorScheme.onSurface,
+                            disabledContentColor = sem.textMuted
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -218,6 +228,7 @@ fun AbSlotsView(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("REFRESH BOOTCONTROL", fontWeight = FontWeight.SemiBold)
                     }
+                    OpGateReasonLine(gate = refreshGate)
                 }
             }
 
@@ -230,20 +241,30 @@ fun AbSlotsView(
                     )
                 }
                 item {
+                    val slotAGate = OpGate.evaluate(
+                        action = OpAction.SET_SLOT_ACTIVE,
+                        deviceMode = deviceMode,
+                        isBusy = isRunning
+                    )
                     SlotDetailCard(
                         title = "SLOT A",
                         slot = bootControl.slotA,
                         isCurrent = bootControl.currentSlotSuffix.equals("_a", ignoreCase = true),
-                        enabled = !isRunning && inFastboot,
+                        gate = slotAGate,
                         onSetActive = { onSetSlotActive("a") }
                     )
                 }
                 item {
+                    val slotBGate = OpGate.evaluate(
+                        action = OpAction.SET_SLOT_ACTIVE,
+                        deviceMode = deviceMode,
+                        isBusy = isRunning
+                    )
                     SlotDetailCard(
                         title = "SLOT B",
                         slot = bootControl.slotB,
                         isCurrent = bootControl.currentSlotSuffix.equals("_b", ignoreCase = true),
-                        enabled = !isRunning && inFastboot,
+                        gate = slotBGate,
                         onSetActive = { onSetSlotActive("b") }
                     )
                 }
@@ -295,10 +316,11 @@ private fun SlotDetailCard(
     title: String,
     slot: AbSlotInfo,
     isCurrent: Boolean,
-    enabled: Boolean,
+    gate: GateResult,
     onSetActive: () -> Unit
 ) {
     val sem = LocalTelemetryColors.current
+    val enabled = gate.isAllowed
     TelemetryCard(
         title = title,
         borderColor = if (isCurrent) sem.okTeal.copy(alpha = 0.7f) else sem.cardBorder,
@@ -346,6 +368,7 @@ private fun SlotDetailCard(
             Spacer(modifier = Modifier.width(6.dp))
             Text("SET $title ACTIVE", fontWeight = FontWeight.SemiBold)
         }
+        OpGateReasonLine(gate = gate)
     }
 }
 

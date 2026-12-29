@@ -21,8 +21,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Handshake
 import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.MedicalServices
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.UsbOff
@@ -45,6 +47,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.core.diagnostics.CrashReportInfo
 import com.example.core.model.AttemptSummary
 import com.example.core.model.ConnectionStepperState
 import com.example.core.model.DeviceMode
@@ -54,9 +57,13 @@ import com.example.core.model.toHex32
 import com.example.core.mtk.ChipProfileRegistry
 import com.example.core.mtk.MtkDeviceTelemetry
 import com.example.core.settings.VisualSkin
+import com.example.core.state.OpAction
+import com.example.core.state.OpGate
 import com.example.core.usb.UsbDeviceSnapshot
 import com.example.ui.components.ConnectionStepperCard
+import com.example.ui.components.CrashReportBanner
 import com.example.ui.components.FinalAttemptBanner
+import com.example.ui.components.OpGateReasonLine
 import com.example.ui.components.OperationStatusBanner
 import com.example.ui.components.TelemetryCard
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -78,12 +85,16 @@ fun MonitorScreen(
     frozenTransferNote: String?,
     autoHandshakeArmed: Boolean = false,
     armedAttachCycle: Int = 0,
+    unreadCrashReport: CrashReportInfo? = null,
+    onDismissCrashReport: () -> Unit = {},
     onConnectHandshake: () -> Unit,
     onProbePreloader: () -> Unit,
     onCancel: () -> Unit,
     onDisconnect: () -> Unit,
     onRescan: () -> Unit,
     onDismissStatus: () -> Unit,
+    onOpenRescueGuide: () -> Unit = {},
+    onOpenTargetFiles: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val sem = LocalTelemetryColors.current
@@ -120,6 +131,16 @@ fun MonitorScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(vGap)
     ) {
+
+        // Dismissible previous-session crash report banner (never blocking)
+        if (unreadCrashReport != null) {
+            item {
+                CrashReportBanner(
+                    report = unreadCrashReport,
+                    onDismiss = onDismissCrashReport
+                )
+            }
+        }
 
         // Connection Status Banner Card
         item {
@@ -206,6 +227,45 @@ fun MonitorScreen(
                             contentDescription = if (snapshot.isConnected) "Disconnect USB" else "Rescan USB",
                             tint = statusColor,
                             modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Subtle Rescue Guide & ADB Target Files shortcut row
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onOpenRescueGuide,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, sem.cardBorder),
+                    modifier = Modifier.weight(1f).height(48.dp).testTag("monitor_rescue_guide_button")
+                ) {
+                    Icon(Icons.Rounded.MedicalServices, contentDescription = null, tint = sem.okTeal, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Rescue Guide", fontSize = 12.sp, maxLines = 1)
+                }
+                if (snapshot.mode.isAdbFamily) {
+                    Button(
+                        onClick = onOpenTargetFiles,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = sem.blue,
+                            contentColor = contrastForeground(sem.blue)
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("monitor_target_files_button")
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (snapshot.mode == DeviceMode.ADB_SIDELOAD) "Sideload" else "Target Files",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
                         )
                     }
                 }
@@ -424,15 +484,20 @@ fun MonitorScreen(
                     }
                 }
 
+                val probeGate = OpGate.evaluate(
+                    action = OpAction.PROBE_PRELOADER,
+                    deviceMode = snapshot.mode,
+                    isBusy = isRunning
+                )
                 OutlinedButton(
                     onClick = onProbePreloader,
-                    enabled = !isRunning && snapshot.mode == DeviceMode.PRELOADER,
+                    enabled = probeGate.isAllowed,
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, sem.cardBorder),
                     colors = ButtonDefaults.outlinedButtonColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainer,
                         contentColor = MaterialTheme.colorScheme.onSurface,
-                        disabledContentColor = sem.mutedText
+                        disabledContentColor = sem.textMuted
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -445,6 +510,7 @@ fun MonitorScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
+                OpGateReasonLine(gate = probeGate)
 
                 AnimatedVisibility(visible = !telemetry.lastProbeResult.isNullOrBlank()) {
                     Surface(
