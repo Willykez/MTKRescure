@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.Intent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,34 +27,52 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.WrapText
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.model.AttemptSummary
@@ -59,24 +83,35 @@ import com.example.ui.components.OfflineTestBanner
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalTelemetryColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun LogsScreen(
     entries: List<LogEntry>,
     attemptEntries: List<LogEntry>,
     attemptSummary: AttemptSummary?,
+    attemptHistory: List<AttemptSummary>,
     frozenTransferNote: String?,
     testModeEnabled: Boolean,
     autoScrollEnabled: Boolean,
     exportTextProvider: () -> String,
-    exportAttemptReportProvider: () -> String,
+    exportAttemptReportProvider: (Long?) -> String,
     onExportLogs: () -> Unit,
+    onClearLogs: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val sem = LocalTelemetryColors.current
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+
     var selectedFilter by remember { mutableStateOf<LogLevel?>(null) }
-    var showRecentOnly by remember { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var wrapLines by rememberSaveable { mutableStateOf(true) }
+    var fontSizeSp by rememberSaveable { mutableFloatStateOf(11f) }
+    // null = All Session, >0 = specific attemptId
+    var selectedAttemptId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var showAttemptMenu by remember { mutableStateOf(false) }
     var copiedNotice by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(copiedNotice) {
@@ -86,34 +121,227 @@ fun LogsScreen(
         }
     }
 
-    val baseEntries = if (showRecentOnly) attemptEntries else entries
-    val filtered = remember(baseEntries, selectedFilter) {
-        if (selectedFilter == null) baseEntries else baseEntries.filter { it.level == selectedFilter }
+    val displayedSummary = remember(selectedAttemptId, attemptHistory, attemptSummary) {
+        when (val id = selectedAttemptId) {
+            null -> attemptSummary
+            else -> attemptHistory.firstOrNull { it.attemptId == id } ?: attemptSummary
+        }
     }
+
+    val baseEntries = remember(selectedAttemptId, entries, attemptEntries) {
+        val id = selectedAttemptId
+        when {
+            id == null -> entries
+            attemptEntries.firstOrNull()?.attemptId == id -> attemptEntries
+            else -> entries.filter { it.attemptId == id }
+        }
+    }
+
+    val countsByLevel = remember(baseEntries) {
+        val map = mutableMapOf<LogLevel, Int>()
+        baseEntries.forEach { e -> map[e.level] = (map[e.level] ?: 0) + 1 }
+        map
+    }
+
+    val filtered = remember(baseEntries, selectedFilter, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        baseEntries.filter { entry ->
+            val levelOk = selectedFilter == null || entry.level == selectedFilter
+            val queryOk = q.isEmpty() ||
+                entry.message.lowercase().contains(q) ||
+                entry.source.lowercase().contains(q) ||
+                entry.code.lowercase().contains(q)
+            levelOk && queryOk
+        }
+    }
+
     val listState = rememberLazyListState()
+    val isScrolledUp by remember {
+        derivedStateOf {
+            val total = listState.layoutInfo.totalItemsCount
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total > 4 && lastVisible < total - 2
+        }
+    }
 
     LaunchedEffect(filtered.size, autoScrollEnabled) {
-        if (autoScrollEnabled && filtered.isNotEmpty()) {
+        if (autoScrollEnabled && filtered.isNotEmpty() && !isScrolledUp) {
             listState.animateScrollToItem(filtered.lastIndex)
+        }
+    }
+
+    val attemptDropdownLabel = when (val id = selectedAttemptId) {
+        null -> "All Session (${entries.size})"
+        else -> {
+            val latest = attemptHistory.firstOrNull()?.attemptId
+            if (id == latest) "Attempt #$id (Latest)" else "Attempt #$id"
         }
     }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         if (testModeEnabled) {
             OfflineTestBanner()
         }
 
-        // Scrollable horizontal filter pill row: ALL (<count>), TX, RX, INFO, ERR, CANCEL
+        // Row 1: Attempt History Switcher + Wrap toggle + A- / A+ Font Stepper
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(modifier = Modifier.weight(1f)) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = sem.bottomBarBg,
+                    border = BorderStroke(1.dp, sem.blue.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(40.dp)
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { showAttemptMenu = true }
+                        .testTag("attempt_history_switcher")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.History,
+                            contentDescription = "Select attempt history",
+                            tint = sem.blue,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = attemptDropdownLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                DropdownMenu(
+                    expanded = showAttemptMenu,
+                    onDismissRequest = { showAttemptMenu = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("All Session (${entries.size} events)") },
+                        onClick = {
+                            selectedAttemptId = null
+                            showAttemptMenu = false
+                        }
+                    )
+                    attemptHistory.forEachIndexed { idx, item ->
+                        val suffix = if (idx == 0) " (Latest)" else ""
+                        DropdownMenuItem(
+                            text = {
+                                Text("Attempt #${item.attemptId}$suffix — ${item.status.label}")
+                            },
+                            onClick = {
+                                selectedAttemptId = item.attemptId
+                                showAttemptMenu = false
+                            }
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (wrapLines) sem.blueContainer else sem.bottomBarBg,
+                border = BorderStroke(1.dp, if (wrapLines) sem.blue else sem.cardBorder),
+                modifier = Modifier
+                    .height(40.dp)
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { wrapLines = !wrapLines }
+                    .testTag("logs_wrap_toggle")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.WrapText,
+                        contentDescription = "Toggle line wrapping",
+                        tint = if (wrapLines) sem.blue else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = sem.bottomBarBg,
+                border = BorderStroke(1.dp, sem.cardBorder),
+                modifier = Modifier.height(40.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clickable { fontSizeSp = (fontSizeSp - 1f).coerceAtLeast(9f) }
+                            .padding(horizontal = 8.dp, vertical = 8.dp)
+                            .testTag("logs_font_dec"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("A-", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clickable { fontSizeSp = (fontSizeSp + 1f).coerceAtMost(15f) }
+                            .padding(horizontal = 8.dp, vertical = 8.dp)
+                            .testTag("logs_font_inc"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("A+", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                    }
+                }
+            }
+        }
+
+        // Row 2: Compact Search Bar
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = { Text("Search code, source, or message…", fontSize = 12.sp, maxLines = 1) },
+            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { searchQuery = "" }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Clear search", modifier = Modifier.size(16.dp))
+                    }
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = sem.consoleBg,
+                unfocusedContainerColor = sem.consoleBg,
+                focusedBorderColor = sem.blue,
+                unfocusedBorderColor = sem.cardBorder
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("logs_search_input")
+        )
+
+        // Row 3: Scrollable filter chips with live counts
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             LogFilterPill(
@@ -123,58 +351,56 @@ fun LogsScreen(
                 onClick = { selectedFilter = null }
             )
             LogFilterPill(
-                label = "TX",
+                label = "TX (${countsByLevel[LogLevel.TX] ?: 0})",
                 selected = selectedFilter == LogLevel.TX,
-                accent = sem.okTeal,
+                accent = sem.blue,
                 onClick = { selectedFilter = if (selectedFilter == LogLevel.TX) null else LogLevel.TX }
             )
             LogFilterPill(
-                label = "RX",
+                label = "RX (${countsByLevel[LogLevel.RX] ?: 0})",
                 selected = selectedFilter == LogLevel.RX,
-                accent = sem.ok,
+                accent = sem.okTeal,
                 onClick = { selectedFilter = if (selectedFilter == LogLevel.RX) null else LogLevel.RX }
             )
             LogFilterPill(
-                label = "INFO",
+                label = "INFO (${countsByLevel[LogLevel.INFO] ?: 0})",
                 selected = selectedFilter == LogLevel.INFO,
                 accent = Color(0xFF94A3B8),
                 onClick = { selectedFilter = if (selectedFilter == LogLevel.INFO) null else LogLevel.INFO }
             )
             LogFilterPill(
-                label = "ERR",
+                label = "WARN (${countsByLevel[LogLevel.WARN] ?: 0})",
+                selected = selectedFilter == LogLevel.WARN,
+                accent = sem.warning,
+                onClick = { selectedFilter = if (selectedFilter == LogLevel.WARN) null else LogLevel.WARN }
+            )
+            LogFilterPill(
+                label = "ERR (${countsByLevel[LogLevel.ERR] ?: 0})",
                 selected = selectedFilter == LogLevel.ERR,
                 accent = sem.danger,
                 onClick = { selectedFilter = if (selectedFilter == LogLevel.ERR) null else LogLevel.ERR }
             )
             LogFilterPill(
-                label = "CANCEL",
+                label = "CANCEL (${countsByLevel[LogLevel.CANCEL] ?: 0})",
                 selected = selectedFilter == LogLevel.CANCEL,
                 accent = sem.warning,
                 onClick = { selectedFilter = if (selectedFilter == LogLevel.CANCEL) null else LogLevel.CANCEL }
             )
-            LogFilterPill(
-                label = "ATTEMPT (${attemptEntries.size})",
-                selected = showRecentOnly,
-                accent = sem.indigo,
-                onClick = { showRecentOnly = !showRecentOnly },
-                modifier = Modifier.testTag("filter_this_attempt_chip")
-            )
         }
 
-        // Monospace Log Console Card (dark terminal #0B111C, 1dp border, selectable text)
-        Surface(
+        // Console with Floating Jump-to-Bottom button
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f),
-            shape = RoundedCornerShape(14.dp),
-            color = sem.consoleBg,
-            border = BorderStroke(1.dp, sem.cardBorder)
+                .weight(1f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(sem.consoleBg)
+                .border(1.dp, sem.cardBorder, RoundedCornerShape(14.dp))
         ) {
             if (filtered.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        text = if (showRecentOnly) "No events in the current attempt yet."
-                        else "No matching @LOG entries.",
+                        text = if (baseEntries.isEmpty()) "No events recorded yet." else "No matching log entries.",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -183,65 +409,91 @@ fun LogsScreen(
                 SelectionContainer {
                     LazyColumn(
                         state = listState,
-                        contentPadding = PaddingValues(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                        contentPadding = PaddingValues(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(filtered, key = { it.sequence }) { entry ->
-                            val tagColor = when (entry.level) {
+                            val accent = when (entry.level) {
                                 LogLevel.TX -> sem.blue
-                                LogLevel.RX -> sem.brom
-                                LogLevel.INFO -> MaterialTheme.colorScheme.onSurface
+                                LogLevel.RX -> sem.okTeal
+                                LogLevel.INFO -> sem.mutedText
                                 LogLevel.WARN -> sem.warning
                                 LogLevel.ERR -> sem.danger
                                 LogLevel.CANCEL -> sem.warning
                             }
-                            val line = buildAnnotatedString {
-                                withStyle(SpanStyle(color = Color(0xFF94A3B8))) {
-                                    append("${entry.timeText}  ")
-                                }
-                                withStyle(SpanStyle(color = sem.okTeal, fontWeight = FontWeight.SemiBold)) {
-                                    append("@LOG  ")
-                                }
-                                withStyle(SpanStyle(color = tagColor, fontWeight = FontWeight.SemiBold)) {
-                                    append(
-                                        when (entry.level) {
-                                            LogLevel.CANCEL -> "[CANCEL] "
-                                            LogLevel.ERR -> "[ERR] "
-                                            else -> "${entry.code} "
-                                        }
-                                    )
-                                }
-                                withStyle(SpanStyle(color = Color(0xFFE2E8F0))) {
-                                    append("${entry.source}  ${entry.message}")
-                                }
-                            }
-                            Text(
-                                text = line,
-                                fontFamily = JetBrainsMonoFontFamily,
-                                fontSize = 11.sp,
-                                lineHeight = 16.sp,
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(4.dp))
+                                    .clip(RoundedCornerShape(5.dp))
                                     .background(
                                         when (entry.level) {
-                                            LogLevel.ERR -> sem.dangerContainer.copy(alpha = 0.35f)
-                                            LogLevel.CANCEL -> sem.warningContainer.copy(alpha = 0.25f)
+                                            LogLevel.ERR -> sem.dangerContainer.copy(alpha = 0.28f)
+                                            LogLevel.CANCEL, LogLevel.WARN -> sem.warningContainer.copy(alpha = 0.16f)
                                             else -> Color.Transparent
                                         }
                                     )
-                                    .padding(horizontal = 4.dp, vertical = 2.dp)
-                            )
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .height(16.dp)
+                                        .background(accent, RoundedCornerShape(2.dp))
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                val content = "${entry.timeText}  ${entry.code}  ${entry.source}  ${entry.message}"
+                                val textModifier = if (wrapLines) {
+                                    Modifier.weight(1f)
+                                } else {
+                                    Modifier
+                                        .weight(1f)
+                                        .horizontalScroll(rememberScrollState())
+                                }
+                                Text(
+                                    text = content,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = fontSizeSp.sp,
+                                    lineHeight = (fontSizeSp + 4.5f).sp,
+                                    color = if (entry.level == LogLevel.INFO) MaterialTheme.colorScheme.onSurface else accent,
+                                    maxLines = if (wrapLines) Int.MAX_VALUE else 1,
+                                    softWrap = wrapLines,
+                                    modifier = textModifier
+                                )
+                            }
                         }
                     }
                 }
             }
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isScrolledUp,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(10.dp)
+            ) {
+                SmallFloatingActionButton(
+                    onClick = {
+                        if (filtered.isNotEmpty()) {
+                            scope.launch { listState.animateScrollToItem(filtered.lastIndex) }
+                        }
+                    },
+                    shape = CircleShape,
+                    containerColor = sem.blue,
+                    contentColor = Color.White,
+                    modifier = Modifier.testTag("logs_jump_bottom_fab")
+                ) {
+                    Icon(Icons.Rounded.ArrowDownward, contentDescription = "Jump to bottom")
+                }
+            }
         }
 
-        // SINGLE Final Attempt Status Card pinned below console (never shows two conflicting cards!)
+        // SINGLE Pinned Final Attempt Status Card
         FinalAttemptBanner(
-            summary = attemptSummary,
+            summary = displayedSummary,
             frozenTransferNote = frozenTransferNote
         )
 
@@ -254,35 +506,65 @@ fun LogsScreen(
             )
         }
 
-        // Bottom row: two equal-width secondary buttons
+        // Action Bar: Copy Report, Export .txt, Share, Clear
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             OutlinedButton(
                 onClick = {
-                    val report = exportAttemptReportProvider() + "\n\n" + exportTextProvider()
-                    clipboard.setText(AnnotatedString(report))
-                    copiedNotice = "Copied final status & logs to clipboard"
+                    val report = exportAttemptReportProvider(selectedAttemptId) + "\n\n" + exportTextProvider()
+                    scope.launch {
+                        clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("MtkRescue Report", report)))
+                    }
+                    copiedNotice = "Copied report to clipboard"
                 },
-                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                shape = RoundedCornerShape(10.dp),
                 border = BorderStroke(1.dp, sem.cardBorder),
                 colors = ButtonDefaults.outlinedButtonColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainer,
                     contentColor = MaterialTheme.colorScheme.onSurface
                 ),
                 modifier = Modifier
-                    .weight(1f)
+                    .weight(1.15f)
                     .height(48.dp)
                     .testTag("copy_logs_button")
             ) {
-                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Copy All Logs", maxLines = 1, fontSize = 12.sp)
+                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Copy", maxLines = 1, fontSize = 11.sp)
             }
             OutlinedButton(
                 onClick = onExportLogs,
-                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, sem.cardBorder),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    contentColor = MaterialTheme.colorScheme.onSurface
+                ),
+                modifier = Modifier
+                    .weight(1.15f)
+                    .height(48.dp)
+                    .testTag("export_logs_button")
+            ) {
+                Icon(Icons.Rounded.FileDownload, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Export", maxLines = 1, fontSize = 11.sp)
+            }
+            OutlinedButton(
+                onClick = {
+                    val report = exportAttemptReportProvider(selectedAttemptId)
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, "MtkRescue Diagnostic Report")
+                        putExtra(Intent.EXTRA_TEXT, report)
+                    }
+                    context.startActivity(Intent.createChooser(sendIntent, "Share Attempt Report"))
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                shape = RoundedCornerShape(10.dp),
                 border = BorderStroke(1.dp, sem.cardBorder),
                 colors = ButtonDefaults.outlinedButtonColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainer,
@@ -291,11 +573,29 @@ fun LogsScreen(
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
-                    .testTag("export_logs_button")
+                    .testTag("share_logs_button")
             ) {
-                Icon(Icons.Rounded.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Export Log (.txt)", maxLines = 1, fontSize = 12.sp)
+                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Share", maxLines = 1, fontSize = 11.sp)
+            }
+            OutlinedButton(
+                onClick = onClearLogs,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, sem.danger.copy(alpha = 0.45f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    contentColor = sem.danger
+                ),
+                modifier = Modifier
+                    .weight(0.95f)
+                    .height(48.dp)
+                    .testTag("clear_logs_bottom_button")
+            ) {
+                Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Clear", maxLines = 1, fontSize = 11.sp)
             }
         }
     }
@@ -309,18 +609,20 @@ private fun LogFilterPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val bg = if (selected) accent.copy(alpha = 0.24f) else Color(0xFF141E2E)
-    val border = if (selected) accent else Color(0xFF243247)
-    val fg = if (selected) accent else Color(0xFF94A3B8)
+    val sem = LocalTelemetryColors.current
+    val bg = if (selected) accent.copy(alpha = 0.22f) else sem.bottomBarBg
+    val border = if (selected) accent else sem.cardBorder
+    val fg = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant
 
     Box(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .height(34.dp)
             .clip(RoundedCornerShape(50))
             .background(bg)
             .border(1.dp, border, RoundedCornerShape(50))
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 11.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(

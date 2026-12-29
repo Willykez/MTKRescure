@@ -360,6 +360,23 @@ fun FinalAttemptBanner(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface
                 )
+                val metricsParts = buildList {
+                    summary.durationMs?.let { d ->
+                        add("Duration: %.2fs".format(d / 1000.0))
+                    }
+                    summary.firstTxLatencyMs?.let { l ->
+                        add("1st TX: ${l}ms")
+                    }
+                }
+                if (metricsParts.isNotEmpty()) {
+                    Text(
+                        text = metricsParts.joinToString(" • "),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fg
+                    )
+                }
                 if (!frozenTransferNote.isNullOrBlank()) {
                     Text(
                         text = frozenTransferNote,
@@ -369,7 +386,7 @@ fun FinalAttemptBanner(
                     )
                 }
                 Text(
-                    text = "Code: ${summary.code} • Next: ${summary.nextStep}",
+                    text = "Code: ${summary.code} • Stage: ${summary.stage}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

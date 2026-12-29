@@ -226,5 +226,7 @@ data class AttemptSummary(
     val detail: String,
     val nextStep: String,
     val stage: String,
-    val timestampText: String
+    val timestampText: String,
+    val durationMs: Long? = null,
+    val firstTxLatencyMs: Long? = null
 )

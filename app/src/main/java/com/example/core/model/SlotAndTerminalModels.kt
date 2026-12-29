@@ -56,6 +56,7 @@ enum class TerminalLineKind {
     OKAY,
     FAIL,
     INFO,
+    WARN,
     TX,
     CANCEL,
     LOCAL
@@ -65,7 +66,18 @@ data class TerminalLine(
     val id: Long,
     val timeText: String,
     val kind: TerminalLineKind,
-    val text: String
+    val text: String,
+    val isProgress: Boolean = false
+)
+
+data class AttachedTerminalFile(
+    val alias: String,
+    val name: String,
+    val path: String,
+    val uriString: String,
+    val sizeBytes: Long,
+    val magicBadge: String,
+    val mismatchWarning: String? = null
 )
 
 enum class ScatterFlashMode(val label: String) {

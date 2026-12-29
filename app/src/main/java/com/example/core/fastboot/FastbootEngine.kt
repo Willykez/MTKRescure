@@ -229,22 +229,22 @@ class FastbootEngine(
         return FbResult.Ok(map)
     }
 
-    suspend fun downloadAndFlash(
+    private suspend fun streamDownload(
         resolver: ContentResolver,
         imageUri: Uri,
         imageSize: Long,
-        partition: String,
+        targetLabel: String,
+        stage: String,
         token: CancellationToken,
         onProgress: (TransferProgress) -> Unit
     ): FbResult<Unit> = withContext(Dispatchers.IO) {
-        val stage = "FASTBOOT_FLASH"
         if (imageSize <= 0L || imageSize > 0xFFFFFFFFL) {
             return@withContext FbResult.Err(
-                MtkError.InvalidImageOrSparse("Invalid image size for Fastboot download: $imageSize bytes.")
+                MtkError.InvalidImageOrSparse("Invalid image size for Fastboot download: $imageSize bytes.", stage)
             )
         }
         val hexLen = String.format(Locale.US, "%08x", imageSize)
-        logger.info("FB", "Starting download:$hexLen (${formatByteSize(imageSize)}) -> flash:$partition")
+        logger.info("FB", "Starting download:$hexLen (${formatByteSize(imageSize)}) -> $targetLabel")
 
         when (
             val start = executeCommand(
@@ -346,9 +346,36 @@ class FastbootEngine(
             return@withContext FbResult.Err(err)
         }
 
-        when (ackResult) {
-            is FbResult.Err -> return@withContext ackResult
-            is FbResult.Ok -> logger.info("FB", "Download acknowledged (${formatByteSize(sent)})", code = "DL_OK")
+        return@withContext when (ackResult) {
+            is FbResult.Err -> ackResult
+            is FbResult.Ok -> {
+                logger.info("FB", "Download acknowledged (${formatByteSize(sent)})", code = "DL_OK")
+                FbResult.Ok(Unit)
+            }
+        }
+    }
+
+    suspend fun downloadAndFlash(
+        resolver: ContentResolver,
+        imageUri: Uri,
+        imageSize: Long,
+        partition: String,
+        token: CancellationToken,
+        onProgress: (TransferProgress) -> Unit
+    ): FbResult<Unit> = withContext(Dispatchers.IO) {
+        when (
+            val dl = streamDownload(
+                resolver = resolver,
+                imageUri = imageUri,
+                imageSize = imageSize,
+                targetLabel = "flash:$partition",
+                stage = "FASTBOOT_FLASH",
+                token = token,
+                onProgress = onProgress
+            )
+        ) {
+            is FbResult.Err -> return@withContext dl
+            is FbResult.Ok -> Unit
         }
 
         onProgress(
@@ -366,6 +393,46 @@ class FastbootEngine(
                 FbResult.Ok(Unit)
             }
             is FbResult.Err -> flash
+        }
+    }
+
+    suspend fun downloadAndBoot(
+        resolver: ContentResolver,
+        imageUri: Uri,
+        imageSize: Long,
+        token: CancellationToken,
+        onProgress: (TransferProgress) -> Unit
+    ): FbResult<Unit> = withContext(Dispatchers.IO) {
+        when (
+            val dl = streamDownload(
+                resolver = resolver,
+                imageUri = imageUri,
+                imageSize = imageSize,
+                targetLabel = "boot",
+                stage = "FASTBOOT_BOOT",
+                token = token,
+                onProgress = onProgress
+            )
+        ) {
+            is FbResult.Err -> return@withContext dl
+            is FbResult.Ok -> Unit
+        }
+
+        onProgress(
+            TransferProgress(
+                sentBytes = imageSize,
+                totalBytes = imageSize,
+                speedMBps = 0.0,
+                phase = "Booting image from RAM…"
+            )
+        )
+
+        return@withContext when (val boot = executeCommand("boot", timeoutMs = 30_000, token = token)) {
+            is FbResult.Ok -> {
+                logger.info("FB", "boot command accepted (temporary RAM boot).", code = "BOOT_OK")
+                FbResult.Ok(Unit)
+            }
+            is FbResult.Err -> boot
         }
     }
 

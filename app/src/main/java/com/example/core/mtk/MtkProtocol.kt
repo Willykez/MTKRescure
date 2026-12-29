@@ -182,7 +182,9 @@ class MtkProtocol(
                         firstTxLogged = true
                         val nowMs = SystemClock.elapsedRealtime()
                         if (effectiveAttachMs != null && nowMs >= effectiveAttachMs) {
-                            logger.tx("MTK", "First 0xA0 TX sent (latency=${nowMs - effectiveAttachMs}ms from attach)")
+                            val latency = nowMs - effectiveAttachMs
+                            logger.recordFirstTxLatencyIfUnset(latency)
+                            logger.tx("MTK", "First 0xA0 TX sent (latency=${latency}ms from attach)")
                         } else {
                             logger.tx("MTK", "First 0xA0 TX sent (latency=N/A)")
                         }

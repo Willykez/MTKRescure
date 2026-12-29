@@ -28,9 +28,12 @@ import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -47,6 +50,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -68,9 +72,9 @@ import com.example.core.model.AttemptStatus
 import com.example.core.model.DeviceMode
 import com.example.core.model.OperationState
 import com.example.core.model.formatByteSize
+import com.example.core.storage.StorageManagerHelper
 import com.example.ui.components.FastbootGaugeCanvas
 import com.example.ui.components.OperationStatusBanner
-import com.example.ui.components.StatusChip
 import com.example.ui.components.TelemetryCard
 import com.example.ui.components.TelemetryKeyValue
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -108,6 +112,7 @@ fun FastbootScreen(
     onCustomPartitionChange: (String) -> Unit,
     onDataSafeModeChange: (Boolean) -> Unit,
     onVbmetaToggle: (Boolean) -> Unit,
+    onBootImage: () -> Unit,
     onFlash: () -> Unit,
     onErasePartition: (String) -> Unit,
     onReadGetvarAll: () -> Unit,
@@ -124,11 +129,16 @@ fun FastbootScreen(
     val inFastboot = deviceMode == DeviceMode.FASTBOOT || deviceMode == DeviceMode.FASTBOOTD
 
     var showViewAllSheet by remember { mutableStateOf(false) }
+    var showRebootMenu by remember { mutableStateOf(false) }
 
     val resolvedTarget = state.resolvedPartition
     val targetIsProtected = FastbootEngine.isProtectedPartition(resolvedTarget)
     val maxDl = state.maxDownloadSizeBytes
     val sparse = state.sparseInfo
+    val magic = state.imageMagic
+    val magicMismatchWarning = remember(resolvedTarget, magic) {
+        if (magic != null) StorageManagerHelper.checkPartitionMagicWarning(resolvedTarget, magic) else null
+    }
     val exceedsMaxDl = maxDl != null && maxDl > 0L && (
         (sparse != null && sparse.fileSize > maxDl) ||
             (sparse?.format == ImageFormat.RAW && sparse.expandedSize > maxDl)
@@ -143,36 +153,145 @@ fun FastbootScreen(
         (remainMb / activeProgress.speedMBps).toLong().coerceAtLeast(0L)
     } else null
 
-    val gaugeTitle = when {
-        isRunning -> "Flashing…"
-        isCancelled -> "Transfer Cancelled"
-        isError -> "Flash Error"
-        inFastboot -> "Ready to Flash"
-        else -> "Connect in Fastboot"
+    val modePillColor = when (deviceMode) {
+        DeviceMode.FASTBOOT, DeviceMode.FASTBOOTD -> sem.okTeal
+        DeviceMode.PRELOADER, DeviceMode.BROM -> sem.warning
+        else -> sem.danger
     }
-    val gaugeSubtitle = when {
-        isRunning && activeProgress != null -> activeProgress.phase
-        isCancelled -> frozenTransferNote ?: "Aborted by user"
-        inFastboot -> "Select a partition and start flashing"
-        else -> "Attach device in Fastboot or fastbootd mode"
-    }
+    val unlockedVal = state.vars["unlocked"] ?: "—"
+    val slotVal = state.vars["current-slot"]?.let { "_${it.removePrefix("_")}" } ?: "—"
+    val maxDlLabel = maxDl?.let { formatByteSize(it) } ?: "—"
+    val flashEnabled = state.pickedImage != null && (!state.dataSafeMode || !targetIsProtected)
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Top Centered Glowing Circular Lightning Gauge
+        // Show glowing circular gauge ONLY while actively transferring; otherwise compact live status header
         item {
-            FastbootGaugeCanvas(
-                progressFraction = ratio,
-                isRunning = isRunning,
-                isConnected = inFastboot || isConnected,
-                isCancelled = isCancelled,
-                isError = isError,
-                title = gaugeTitle,
-                subtitle = gaugeSubtitle
-            )
+            if (isRunning) {
+                FastbootGaugeCanvas(
+                    progressFraction = ratio,
+                    isRunning = true,
+                    isConnected = inFastboot || isConnected,
+                    isCancelled = isCancelled,
+                    isError = isError,
+                    title = "Transferring…",
+                    subtitle = activeProgress?.phase ?: operationState.label
+                )
+            } else {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, if (inFastboot) sem.okTeal.copy(alpha = 0.45f) else sem.cardBorder)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = modePillColor.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, modePillColor.copy(alpha = 0.55f))
+                                ) {
+                                    Text(
+                                        text = if (inFastboot) deviceMode.label else "DISCONNECTED",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = modePillColor,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                                Text(
+                                    text = if (inFastboot) "Ready" else "Attach Fastboot",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            TextButton(
+                                onClick = onReadGetvarAll,
+                                enabled = !isRunning && inFastboot,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("fastboot_header_refresh_vars")
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Vars", fontSize = 11.sp)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            CompactStatusPill("Slot", slotVal, sem.blue, Modifier.weight(1f))
+                            CompactStatusPill(
+                                "Unlocked",
+                                unlockedVal,
+                                when {
+                                    unlockedVal.equals("yes", true) -> sem.okTeal
+                                    unlockedVal.equals("no", true) -> sem.warning
+                                    else -> sem.mutedText
+                                },
+                                Modifier.weight(1f)
+                            )
+                            CompactStatusPill("Max DL", maxDlLabel, MaterialTheme.colorScheme.onSurface, Modifier.weight(1.25f))
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3-Card Quick Action Row: Boot Image (Temp), Flash Partition, Reboot Menu
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                QuickActionCard(
+                    title = "Boot Image",
+                    subtitle = "Temp RAM",
+                    icon = Icons.Rounded.PlayArrow,
+                    accent = sem.blue,
+                    enabled = !isRunning && state.pickedImage != null,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("quick_boot_image_card"),
+                    onClick = onBootImage
+                )
+                QuickActionCard(
+                    title = "Flash",
+                    subtitle = resolvedTarget.take(12),
+                    icon = Icons.Rounded.Bolt,
+                    accent = sem.okTeal,
+                    enabled = !isRunning && flashEnabled,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("quick_flash_card"),
+                    onClick = onFlash
+                )
+                QuickActionCard(
+                    title = "Reboot",
+                    subtitle = "Power menu",
+                    icon = Icons.Rounded.PowerSettingsNew,
+                    accent = sem.warning,
+                    enabled = !isRunning && inFastboot,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("quick_reboot_menu_card"),
+                    onClick = { showRebootMenu = true }
+                )
+            }
         }
 
         if (operationState !is OperationState.Idle && !isRunning) {
@@ -211,9 +330,10 @@ fun FastbootScreen(
                                 text = state.pickedImage?.let {
                                     buildString {
                                         append(formatByteSize(it.size))
+                                        magic?.let { m -> append(" • ${m.badge}") }
                                         sparse?.let { s -> append(" • ${s.format.label}") }
                                     }
-                                } ?: "Select a real partition image (.img) via SAF",
+                                } ?: "Tap to browse storage or use SAF fallback",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontFamily = JetBrainsMonoFontFamily,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -234,6 +354,24 @@ fun FastbootScreen(
                             Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(".img", maxLines = 1)
+                        }
+                    }
+                    if (magicMismatchWarning != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = "Header warning",
+                                tint = sem.warning,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = magicMismatchWarning,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = sem.warning
+                            )
                         }
                     }
                     if (exceedsMaxDl) {
@@ -680,6 +818,129 @@ fun FastbootScreen(
             }
         }
     }
+    if (showRebootMenu) {
+        AlertDialog(
+            onDismissRequest = { showRebootMenu = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            title = { Text("Reboot / Power Menu", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        "System" to "reboot",
+                        "Bootloader (Fastboot)" to "reboot-bootloader",
+                        "FastbootD (Userspace)" to "reboot-fastboot",
+                        "Recovery" to "reboot-recovery",
+                        "Power Off" to "powerdown"
+                    ).forEach { (label, wire) ->
+                        OutlinedButton(
+                            onClick = {
+                                showRebootMenu = false
+                                onRebootCommand(wire)
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (wire == "powerdown") sem.danger.copy(alpha = 0.55f) else sem.cardBorder
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = if (wire == "powerdown") sem.danger else MaterialTheme.colorScheme.onSurface
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                        ) {
+                            Text(label, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showRebootMenu = false }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun CompactStatusPill(
+    label: String,
+    value: String,
+    valueColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val sem = LocalTelemetryColors.current
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(10.dp),
+        color = sem.consoleBg,
+        border = BorderStroke(1.dp, sem.cardBorder)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+            Text(label, fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            Text(
+                text = value,
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = valueColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickActionCard(
+    title: String,
+    subtitle: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    accent: Color,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val sem = LocalTelemetryColors.current
+    Surface(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled, onClick = onClick),
+        shape = RoundedCornerShape(12.dp),
+        color = if (enabled) accent.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, if (enabled) accent.copy(alpha = 0.5f) else sem.cardBorder)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = title,
+                tint = if (enabled) accent else sem.mutedText,
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else sem.mutedText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                fontSize = 9.sp,
+                fontFamily = JetBrainsMonoFontFamily,
+                color = if (enabled) accent else sem.mutedText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
 }
 
 @Composable
@@ -695,6 +956,7 @@ private fun PartitionPillChip(
 
     Row(
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .height(40.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(bg)

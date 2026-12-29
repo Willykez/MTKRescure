@@ -70,8 +70,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.model.OperationState
+import com.example.core.storage.BrowserFileEntry
+import com.example.core.storage.FileFilterKind
+import com.example.core.storage.StorageManagerHelper
 import com.example.ui.components.AuthRequiredDialog
 import com.example.ui.components.DaActionAuthDialog
+import com.example.ui.components.InAppFileBrowserSheet
 import com.example.ui.components.ModeBadge
 import com.example.ui.components.PreFlashConfirmDialog
 import com.example.ui.components.ProtectedPartitionDialog
@@ -86,6 +90,7 @@ import com.example.ui.theme.MtkAppBackgroundBrush
 import com.example.ui.theme.MtkRescueTheme
 import com.example.ui.viewmodel.ConnectionStepperMapper
 import com.example.ui.viewmodel.DaActionType
+import com.example.ui.viewmodel.FileBrowserTarget
 import com.example.ui.viewmodel.MtkRescueViewModel
 
 private enum class AppNavTab(
@@ -137,6 +142,14 @@ class MainActivity : ComponentActivity() {
         uri?.let { viewModel.onScatterTreePicked(it) }
     }
 
+    private var pendingTerminalTokenCallback: ((String?) -> Unit)? = null
+
+    private val pickTerminalFileLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val token = uri?.let { viewModel.attachTerminalPickedUri(it) }
+        pendingTerminalTokenCallback?.invoke(token)
+        pendingTerminalTokenCallback = null
+    }
+
     private val exportLogsLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain")
     ) { uri ->
@@ -146,6 +159,11 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         viewModel.onStart()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.refreshAllFilesAccess()
     }
 
     override fun onStop() {
@@ -196,6 +214,17 @@ class MainActivity : ComponentActivity() {
                     onPickImage = { pickImageLauncher.launch(arrayOf("*/*")) },
                     onPickScatterFolder = { pickScatterTreeLauncher.launch(null) },
                     onPickScatterFile = { pickScatterLauncher.launch(arrayOf("text/*", "application/xml", "*/*")) },
+                    onPickTerminalSaf = { cb ->
+                        pendingTerminalTokenCallback = cb
+                        pickTerminalFileLauncher.launch(arrayOf("*/*"))
+                    },
+                    onRequestAllFilesAccess = {
+                        try {
+                            startActivity(StorageManagerHelper.buildAllFilesAccessIntent(this))
+                        } catch (_: Exception) {
+                            startActivity(Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                        }
+                    },
                     onExportLogs = { exportLogsLauncher.launch("mtk_rescue_log.txt") }
                 )
             }
@@ -217,6 +246,8 @@ private fun MtkRescueApp(
     onPickImage: () -> Unit,
     onPickScatterFolder: () -> Unit,
     onPickScatterFile: () -> Unit,
+    onPickTerminalSaf: ((String?) -> Unit) -> Unit,
+    onRequestAllFilesAccess: () -> Unit,
     onExportLogs: () -> Unit
 ) {
     val sem = LocalTelemetryColors.current
@@ -225,11 +256,13 @@ private fun MtkRescueApp(
     var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
     var showDaInfoDialog by rememberSaveable { mutableStateOf(false) }
     var autoScrollLogs by rememberSaveable { mutableStateOf(true) }
+    var insertedTerminalToken by remember { mutableStateOf<String?>(null) }
 
     val snapshot by viewModel.usbSnapshot.collectAsStateWithLifecycle()
     val telemetry by viewModel.mtkTelemetry.collectAsStateWithLifecycle()
     val opState by viewModel.operationState.collectAsStateWithLifecycle()
     val attemptSummary by viewModel.attemptSummary.collectAsStateWithLifecycle()
+    val attemptHistory by viewModel.attemptHistory.collectAsStateWithLifecycle()
     val lastTransferDetail by viewModel.lastTransferDetail.collectAsStateWithLifecycle()
     val daInspection by viewModel.daInspection.collectAsStateWithLifecycle()
     val daParams by viewModel.daParams.collectAsStateWithLifecycle()
@@ -244,6 +277,13 @@ private fun MtkRescueApp(
     val bootControlState by viewModel.bootControlState.collectAsStateWithLifecycle()
     val terminalLines by viewModel.terminalLines.collectAsStateWithLifecycle()
     val terminalHistory by viewModel.terminalHistory.collectAsStateWithLifecycle()
+    val attachedTerminalFiles by viewModel.attachedTerminalFiles.collectAsStateWithLifecycle()
+    val terminalCwd by viewModel.terminalCwd.collectAsStateWithLifecycle()
+    val hasAllFilesAccess by viewModel.hasAllFilesAccess.collectAsStateWithLifecycle()
+    val recentFiles by viewModel.recentFiles.collectAsStateWithLifecycle()
+    val fileBrowserTarget by viewModel.fileBrowserTarget.collectAsStateWithLifecycle()
+    val vbmetaPatchModal by viewModel.vbmetaPatchModal.collectAsStateWithLifecycle()
+    val dangerLockModal by viewModel.dangerLockModal.collectAsStateWithLifecycle()
     val logs by viewModel.logs.collectAsStateWithLifecycle()
     val attemptLogs by viewModel.attemptLogs.collectAsStateWithLifecycle()
     val pendingDaAction by viewModel.pendingDaAction.collectAsStateWithLifecycle()
@@ -449,8 +489,8 @@ private fun MtkRescueApp(
                             bromPayloadAddrHex = bromPayloadAddrHex,
                             xflashMap = xflashMap,
                             operationState = opState,
-                            onPickDa = onPickDa,
-                            onPickAuth = onPickAuth,
+                            onPickDa = { viewModel.openFileBrowser(FileBrowserTarget.DA_BIN) },
+                            onPickAuth = { viewModel.openFileBrowser(FileBrowserTarget.AUTH_FILE) },
                             onPickCert = onPickCert,
                             onPickPreloader = onPickPreloader,
                             onPickPayload = onPickPayload,
@@ -479,14 +519,15 @@ private fun MtkRescueApp(
                             isConnected = snapshot.isConnected,
                             operationState = opState,
                             frozenTransferNote = lastTransferDetail,
-                            onPickImage = onPickImage,
+                            onPickImage = { viewModel.openFileBrowser(FileBrowserTarget.FLASH_IMAGE) },
                             onPickScatterFolder = onPickScatterFolder,
-                            onPickScatterFile = onPickScatterFile,
+                            onPickScatterFile = { viewModel.openFileBrowser(FileBrowserTarget.SCATTER_FILE) },
                             onSelectBasePartition = viewModel::setBasePartition,
                             onSelectSlot = viewModel::setSlotSuffix,
                             onCustomPartitionChange = viewModel::setCustomPartition,
                             onDataSafeModeChange = viewModel::setDataSafeMode,
                             onVbmetaToggle = viewModel::setVbmetaDisableVerityNote,
+                            onBootImage = { viewModel.requestBootImage() },
                             onFlashSingle = viewModel::requestFlashSelectedPartition,
                             onErasePartition = viewModel::requestErasePartition,
                             onReadGetvarAll = viewModel::readFastbootVars,
@@ -509,24 +550,34 @@ private fun MtkRescueApp(
                         )
                         AppNavTab.TERMINAL -> TerminalScreen(
                             snapshot = snapshot,
+                            fastbootVars = fastbootState.vars,
                             lines = terminalLines,
                             history = terminalHistory,
+                            attachedFiles = attachedTerminalFiles,
+                            cwd = terminalCwd,
                             operationState = opState,
+                            insertedToken = insertedTerminalToken,
+                            onConsumeInsertedToken = { insertedTerminalToken = null },
                             onExecuteCommand = viewModel::executeTerminalCommand,
-                            onInsertFileNote = viewModel::appendTerminalFileNote,
+                            onClearTerminal = viewModel::clearTerminal,
+                            onOpenFileBrowser = { viewModel.openFileBrowser(FileBrowserTarget.TERMINAL) },
+                            onRemoveAttachedFile = viewModel::removeTerminalFile,
                             onCancelRunning = { viewModel.cancelActiveOperation(reason = "Cancelled from Terminal") },
-                            onRescanUsb = viewModel::rescanUsb
+                            onRescanUsb = viewModel::rescanUsb,
+                            onRebootCommand = viewModel::rebootFastboot
                         )
                         AppNavTab.LOGS -> LogsScreen(
                             entries = logs,
                             attemptEntries = attemptLogs,
                             attemptSummary = attemptSummary,
+                            attemptHistory = attemptHistory,
                             frozenTransferNote = lastTransferDetail,
                             testModeEnabled = testModeEnabled,
                             autoScrollEnabled = autoScrollLogs,
                             exportTextProvider = viewModel::exportFullLogText,
                             exportAttemptReportProvider = viewModel::exportAttemptReportText,
-                            onExportLogs = onExportLogs
+                            onExportLogs = onExportLogs,
+                            onClearLogs = viewModel::clearLogs
                         )
                     }
                 }
@@ -601,4 +652,133 @@ private fun MtkRescueApp(
         onParseLog = viewModel::parsePastedLog,
         onDismiss = { showSettingsSheet = false }
     )
+
+    val browserFilter = when (fileBrowserTarget) {
+        FileBrowserTarget.DA_BIN -> FileFilterKind.BIN
+        FileBrowserTarget.AUTH_FILE -> FileFilterKind.AUTH
+        FileBrowserTarget.SCATTER_FILE -> FileFilterKind.SCATTER
+        FileBrowserTarget.FLASH_IMAGE, FileBrowserTarget.TERMINAL -> FileFilterKind.IMG
+        FileBrowserTarget.NONE -> FileFilterKind.ALL
+    }
+    val browserTitle = when (fileBrowserTarget) {
+        FileBrowserTarget.TERMINAL -> "Attach File to Terminal"
+        FileBrowserTarget.FLASH_IMAGE -> "Select Partition Image (.img)"
+        FileBrowserTarget.DA_BIN -> "Select Download Agent (.bin)"
+        FileBrowserTarget.AUTH_FILE -> "Select Auth / Cert File"
+        FileBrowserTarget.SCATTER_FILE -> "Select Scatter File"
+        FileBrowserTarget.NONE -> "Select File"
+    }
+    InAppFileBrowserSheet(
+        visible = fileBrowserTarget != FileBrowserTarget.NONE,
+        title = browserTitle,
+        hasAllFilesAccess = hasAllFilesAccess,
+        initialFilter = browserFilter,
+        maxDownloadSizeBytes = fastbootState.maxDownloadSizeBytes,
+        recentFiles = recentFiles,
+        onRequestAllFilesAccess = onRequestAllFilesAccess,
+        onFallbackSafPicker = {
+            val target = fileBrowserTarget
+            viewModel.closeFileBrowser()
+            when (target) {
+                FileBrowserTarget.TERMINAL -> onPickTerminalSaf { tok -> insertedTerminalToken = tok }
+                FileBrowserTarget.FLASH_IMAGE -> onPickImage()
+                FileBrowserTarget.DA_BIN -> onPickDa()
+                FileBrowserTarget.AUTH_FILE -> onPickAuth()
+                FileBrowserTarget.SCATTER_FILE -> onPickScatterFile()
+                FileBrowserTarget.NONE -> Unit
+            }
+        },
+        onFileSelected = { uri, name, path, sizeBytes, magicBadge, mismatchWarning ->
+            val entry = BrowserFileEntry(
+                path = path,
+                name = name,
+                parentFolder = java.io.File(path).parentFile?.name.orEmpty(),
+                isDirectory = false,
+                sizeBytes = sizeBytes,
+                lastModifiedMs = System.currentTimeMillis(),
+                magic = com.example.core.storage.MagicDetection(
+                    kind = com.example.core.storage.FileMagicKind.UNKNOWN,
+                    badge = magicBadge
+                ),
+                mismatchWarning = mismatchWarning,
+                uriString = uri.toString()
+            )
+            val tok = viewModel.onBrowserFilePicked(entry)
+            if (tok != null) {
+                insertedTerminalToken = tok
+            }
+        },
+        onDismiss = viewModel::closeFileBrowser
+    )
+
+    vbmetaPatchModal?.let { modal ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissVbmetaPatch,
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            title = {
+                Text("Confirm vbmeta Temp Patch", style = MaterialTheme.typography.titleMedium)
+            },
+            text = {
+                val flags = buildList {
+                    if (modal.disableVerity) add("--disable-verity (0x01)")
+                    if (modal.disableVerification) add("--disable-verification (0x02)")
+                }.joinToString("\n• ")
+                Text(
+                    text = "Target: ${modal.partition}\nSource: ${modal.fileName}\n\n" +
+                        "Flags to set on byte 0x7B:\n• $flags\n\n" +
+                        "MtkRescue will patch a temporary cache copy only. Your original file on storage will NOT be modified.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = viewModel::confirmVbmetaPatch,
+                    modifier = Modifier.testTag("confirm_vbmeta_patch_button")
+                ) {
+                    Text("Patch Copy & Flash", color = sem.warning, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissVbmetaPatch) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    dangerLockModal?.let { modal ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissDangerLock,
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            title = {
+                Text(
+                    text = "DANGER: Bootloader Relock",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = sem.danger,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = modal.detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = viewModel::confirmDangerLock,
+                    modifier = Modifier.testTag("confirm_flashing_lock_button")
+                ) {
+                    Text("Send '${modal.command}'", color = sem.danger, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissDangerLock) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 }

@@ -7,12 +7,15 @@ import android.net.Uri
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
+import com.example.core.fastboot.FastbootCommandParser
 import com.example.core.fastboot.FastbootEngine
 import com.example.core.fastboot.FastbootResponse
+import com.example.core.fastboot.ParsedTerminalCommand
 import com.example.core.fastboot.SparseImageInfo
 import com.example.core.fastboot.SparseImageParser
 import com.example.core.fastboot.TransferProgress
 import com.example.core.log.EventLogger
+import com.example.core.model.AttachedTerminalFile
 import com.example.core.model.AttemptStatus
 import com.example.core.model.AttemptSummary
 import com.example.core.model.BootControlStatus
@@ -42,8 +45,14 @@ import com.example.core.mtk.ScatterParser
 import com.example.core.mtk.TargetConfig
 import com.example.core.mtk.XFlashCommandMap
 import com.example.core.mtk.XFlashProtocol
+import com.example.core.storage.BrowserFileEntry
+import com.example.core.storage.FileMagicKind
+import com.example.core.storage.MagicDetection
+import com.example.core.storage.RecentFileRecord
+import com.example.core.storage.StorageManagerHelper
 import com.example.core.usb.UsbDeviceSnapshot
 import com.example.core.usb.UsbTransport
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -118,9 +127,33 @@ data class PreFlashConfirmModalState(
     val formatLabel: String
 )
 
+enum class FileBrowserTarget {
+    NONE,
+    TERMINAL,
+    FLASH_IMAGE,
+    DA_BIN,
+    AUTH_FILE,
+    SCATTER_FILE
+}
+
+data class VbmetaPatchModalState(
+    val partition: String,
+    val fileName: String,
+    val uriString: String,
+    val sizeBytes: Long,
+    val disableVerity: Boolean,
+    val disableVerification: Boolean
+)
+
+data class DangerLockModalState(
+    val command: String,
+    val detail: String
+)
+
 data class FastbootUiState(
     val pickedImage: PickedFile? = null,
     val sparseInfo: SparseImageInfo? = null,
+    val imageMagic: MagicDetection? = null,
     val pickedScatter: PickedFile? = null,
     val scatterSummary: String? = null,
     val selectedBasePartition: String = "vendor_boot",
@@ -155,6 +188,28 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
     val usbSnapshot: StateFlow<UsbDeviceSnapshot> = usbTransport.snapshot
     val logs: StateFlow<List<LogEntry>> = logger.entries
     val attemptLogs: StateFlow<List<LogEntry>> = logger.attemptEntries
+    val attemptHistory: StateFlow<List<AttemptSummary>> = logger.attemptHistory
+
+    private val _hasAllFilesAccess = MutableStateFlow(StorageManagerHelper.hasAllFilesAccess(app.applicationContext))
+    val hasAllFilesAccess: StateFlow<Boolean> = _hasAllFilesAccess.asStateFlow()
+
+    private val _recentFiles = MutableStateFlow(StorageManagerHelper.loadRecentFiles(app.applicationContext))
+    val recentFiles: StateFlow<List<RecentFileRecord>> = _recentFiles.asStateFlow()
+
+    private val _fileBrowserTarget = MutableStateFlow(FileBrowserTarget.NONE)
+    val fileBrowserTarget: StateFlow<FileBrowserTarget> = _fileBrowserTarget.asStateFlow()
+
+    private val _attachedTerminalFiles = MutableStateFlow<List<AttachedTerminalFile>>(emptyList())
+    val attachedTerminalFiles: StateFlow<List<AttachedTerminalFile>> = _attachedTerminalFiles.asStateFlow()
+
+    private val _terminalCwd = MutableStateFlow(StorageManagerHelper.downloadsDir().absolutePath)
+    val terminalCwd: StateFlow<String> = _terminalCwd.asStateFlow()
+
+    private val _vbmetaPatchModal = MutableStateFlow<VbmetaPatchModalState?>(null)
+    val vbmetaPatchModal: StateFlow<VbmetaPatchModalState?> = _vbmetaPatchModal.asStateFlow()
+
+    private val _dangerLockModal = MutableStateFlow<DangerLockModalState?>(null)
+    val dangerLockModal: StateFlow<DangerLockModalState?> = _dangerLockModal.asStateFlow()
 
     private val _useDynamicColor = MutableStateFlow(prefs.getBoolean("dynamic_color", false))
     val useDynamicColor: StateFlow<Boolean> = _useDynamicColor.asStateFlow()
@@ -1299,10 +1354,26 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
     fun onImagePicked(uri: Uri) {
         val picked = queryFileMeta(uri) ?: return
         logger.info("FB", "Inspecting image: ${picked.name} (${formatByteSize(picked.size)})")
-        _fastbootState.update { it.copy(pickedImage = picked, sparseInfo = null) }
+        _fastbootState.update { it.copy(pickedImage = picked, sparseInfo = null, imageMagic = null) }
         vmScope.launch(Dispatchers.IO) {
+            val resolver = getApplication<Application>().contentResolver
+            val magic = StorageManagerHelper.detectHeaderMagic(resolver, picked.uri, picked.name)
+            _fastbootState.update { it.copy(imageMagic = magic) }
+            StorageManagerHelper.saveRecentFile(
+                getApplication(),
+                RecentFileRecord(
+                    name = picked.name,
+                    path = picked.uri.path ?: picked.name,
+                    uriString = picked.uri.toString(),
+                    sizeBytes = picked.size,
+                    magicBadge = magic.badge,
+                    lastUsedMs = System.currentTimeMillis()
+                )
+            )
+            _recentFiles.value = StorageManagerHelper.loadRecentFiles(getApplication())
+
             val res = SparseImageParser.inspect(
-                getApplication<Application>().contentResolver,
+                resolver,
                 picked.uri,
                 picked.name,
                 picked.size
@@ -1312,7 +1383,7 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
                     _fastbootState.update { it.copy(sparseInfo = info) }
                     logger.info(
                         "FB",
-                        "Image format: ${info.format.label} | file=${formatByteSize(info.fileSize)} expanded=${formatByteSize(info.expandedSize)} | ${info.validationNote}"
+                        "Image format: ${info.format.label} | magic=${magic.badge} | file=${formatByteSize(info.fileSize)} expanded=${formatByteSize(info.expandedSize)} | ${info.validationNote}"
                     )
                 },
                 onFailure = { e ->
@@ -1695,16 +1766,195 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // --- Storage / All Files Access & In-App Browser ---
+
+    fun refreshAllFilesAccess() {
+        val granted = StorageManagerHelper.hasAllFilesAccess(getApplication())
+        _hasAllFilesAccess.value = granted
+        if (granted) {
+            val cwdFile = File(_terminalCwd.value)
+            if (!cwdFile.exists() || !cwdFile.canRead()) {
+                _terminalCwd.value = StorageManagerHelper.downloadsDir().absolutePath
+            }
+        }
+        _recentFiles.value = StorageManagerHelper.loadRecentFiles(getApplication())
+    }
+
+    fun openFileBrowser(target: FileBrowserTarget) {
+        refreshAllFilesAccess()
+        _fileBrowserTarget.value = target
+    }
+
+    fun closeFileBrowser() {
+        _fileBrowserTarget.value = FileBrowserTarget.NONE
+    }
+
+    fun onBrowserFilePicked(entry: BrowserFileEntry): String? {
+        val target = _fileBrowserTarget.value
+        _fileBrowserTarget.value = FileBrowserTarget.NONE
+        val uri = entry.uriString?.let { Uri.parse(it) } ?: Uri.fromFile(File(entry.path))
+        val magicBadge = entry.magic?.badge ?: StorageManagerHelper.detectHeaderMagic(File(entry.path)).badge
+        StorageManagerHelper.saveRecentFile(
+            getApplication(),
+            RecentFileRecord(
+                name = entry.name,
+                path = entry.path,
+                uriString = uri.toString(),
+                sizeBytes = entry.sizeBytes,
+                magicBadge = magicBadge,
+                lastUsedMs = System.currentTimeMillis()
+            )
+        )
+        _recentFiles.value = StorageManagerHelper.loadRecentFiles(getApplication())
+
+        return when (target) {
+            FileBrowserTarget.TERMINAL -> {
+                attachTerminalEntry(entry, uri, magicBadge)
+                FastbootCommandParser.quoteIfNeeded(entry.name)
+            }
+            FileBrowserTarget.FLASH_IMAGE -> {
+                onImagePicked(uri)
+                null
+            }
+            FileBrowserTarget.DA_BIN -> {
+                onDaFilePicked(uri)
+                null
+            }
+            FileBrowserTarget.AUTH_FILE -> {
+                onAuthFilePicked(uri)
+                null
+            }
+            FileBrowserTarget.SCATTER_FILE -> {
+                onScatterFilePicked(uri)
+                null
+            }
+            FileBrowserTarget.NONE -> null
+        }
+    }
+
+    fun onRecentFilePicked(record: RecentFileRecord): String? {
+        val target = _fileBrowserTarget.value
+        _fileBrowserTarget.value = FileBrowserTarget.NONE
+        val uri = if (record.uriString.isNotBlank()) Uri.parse(record.uriString) else Uri.fromFile(File(record.path))
+        val entry = BrowserFileEntry(
+            path = record.path,
+            name = record.name,
+            parentFolder = File(record.path).parentFile?.name.orEmpty(),
+            isDirectory = false,
+            sizeBytes = record.sizeBytes,
+            lastModifiedMs = record.lastUsedMs,
+            magic = null,
+            uriString = uri.toString()
+        )
+        return when (target) {
+            FileBrowserTarget.TERMINAL -> {
+                attachTerminalEntry(entry, uri, record.magicBadge)
+                FastbootCommandParser.quoteIfNeeded(record.name)
+            }
+            FileBrowserTarget.FLASH_IMAGE -> {
+                onImagePicked(uri)
+                null
+            }
+            FileBrowserTarget.DA_BIN -> {
+                onDaFilePicked(uri)
+                null
+            }
+            FileBrowserTarget.AUTH_FILE -> {
+                onAuthFilePicked(uri)
+                null
+            }
+            FileBrowserTarget.SCATTER_FILE -> {
+                onScatterFilePicked(uri)
+                null
+            }
+            FileBrowserTarget.NONE -> null
+        }
+    }
+
+    fun attachTerminalPickedUri(uri: Uri): String? {
+        val picked = queryFileMeta(uri) ?: return null
+        val magic = StorageManagerHelper.detectHeaderMagic(
+            getApplication<Application>().contentResolver,
+            picked.uri,
+            picked.name
+        )
+        val mismatch = StorageManagerHelper.checkMagicMismatch(picked.name, magic)
+        val attached = AttachedTerminalFile(
+            alias = picked.name,
+            name = picked.name,
+            path = picked.uri.path ?: "SAF/${picked.name}",
+            uriString = picked.uri.toString(),
+            sizeBytes = picked.size,
+            magicBadge = magic.badge,
+            mismatchWarning = mismatch
+        )
+        _attachedTerminalFiles.update { list ->
+            (list.filterNot { it.name.equals(attached.name, ignoreCase = true) } + attached).takeLast(6)
+        }
+        appendTerminal(
+            if (mismatch != null) TerminalLineKind.WARN else TerminalLineKind.LOCAL,
+            "Attached: ${attached.name} [${attached.magicBadge}] (${formatByteSize(attached.sizeBytes)})" +
+                if (mismatch != null) "\n  WARN: $mismatch" else ""
+        )
+        return FastbootCommandParser.quoteIfNeeded(attached.name)
+    }
+
+    private fun attachTerminalEntry(entry: BrowserFileEntry, uri: Uri, magicBadge: String) {
+        val attached = AttachedTerminalFile(
+            alias = entry.name,
+            name = entry.name,
+            path = entry.path,
+            uriString = uri.toString(),
+            sizeBytes = entry.sizeBytes,
+            magicBadge = magicBadge,
+            mismatchWarning = entry.mismatchWarning
+        )
+        _attachedTerminalFiles.update { list ->
+            (list.filterNot { it.name.equals(attached.name, ignoreCase = true) } + attached).takeLast(6)
+        }
+        appendTerminal(
+            if (attached.mismatchWarning != null) TerminalLineKind.WARN else TerminalLineKind.LOCAL,
+            "Attached: ${attached.name} [${attached.magicBadge}] (${formatByteSize(attached.sizeBytes)})" +
+                if (attached.mismatchWarning != null) "\n  WARN: ${attached.mismatchWarning}" else ""
+        )
+    }
+
+    fun removeTerminalFile(name: String) {
+        _attachedTerminalFiles.update { list -> list.filterNot { it.name == name } }
+    }
+
+    fun clearTerminalFiles() {
+        _attachedTerminalFiles.value = emptyList()
+    }
+
     // --- Interactive Fastboot Terminal ---
 
-    private fun appendTerminal(kind: TerminalLineKind, text: String) {
+    private fun appendTerminal(kind: TerminalLineKind, text: String, isProgress: Boolean = false) {
         val line = TerminalLine(
             id = terminalLineSeq++,
             timeText = logger.nowTimeText(),
             kind = kind,
-            text = text
+            text = text,
+            isProgress = isProgress
         )
         _terminalLines.update { existing -> (existing + line).takeLast(500) }
+    }
+
+    private fun upsertTerminalProgress(text: String) {
+        _terminalLines.update { existing ->
+            val last = existing.lastOrNull()
+            if (last != null && last.isProgress) {
+                existing.dropLast(1) + last.copy(timeText = logger.nowTimeText(), text = text)
+            } else {
+                (existing + TerminalLine(
+                    id = terminalLineSeq++,
+                    timeText = logger.nowTimeText(),
+                    kind = TerminalLineKind.INFO,
+                    text = text,
+                    isProgress = true
+                )).takeLast(500)
+            }
+        }
     }
 
     fun clearTerminal() {
@@ -1719,18 +1969,177 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun appendTerminalFileNote() {
-        val img = _fastbootState.value.pickedImage
-        if (img != null) {
-            appendTerminal(
-                TerminalLineKind.LOCAL,
-                "Selected SAF image: ${img.name} (${formatByteSize(img.size)})"
-            )
-        } else {
-            appendTerminal(
-                TerminalLineKind.INFO,
-                "No image selected yet. Pick a .img file from the Flash tab."
+        openFileBrowser(FileBrowserTarget.TERMINAL)
+    }
+
+    private fun resolveTerminalFileRef(ref: String): PickedFile? {
+        val clean = ref.trim()
+        val attached = _attachedTerminalFiles.value.firstOrNull {
+            it.name.equals(clean, ignoreCase = true) ||
+                it.alias.equals(clean, ignoreCase = true) ||
+                it.path.equals(clean, ignoreCase = true)
+        }
+        if (attached != null) {
+            return PickedFile(
+                uri = Uri.parse(attached.uriString),
+                name = attached.name,
+                size = attached.sizeBytes
             )
         }
+        // Check Flash tab selected image by name match
+        _fastbootState.value.pickedImage?.let { fbImg ->
+            if (fbImg.name.equals(clean, ignoreCase = true)) return fbImg
+        }
+        // Try local filesystem path if accessible
+        val candidate = if (clean.startsWith("/")) File(clean) else File(_terminalCwd.value, clean)
+        if (candidate.exists() && candidate.isFile && candidate.canRead()) {
+            return PickedFile(uri = Uri.fromFile(candidate), name = candidate.name, size = candidate.length())
+        }
+        return null
+    }
+
+    fun requestBootImage(image: PickedFile? = _fastbootState.value.pickedImage) {
+        if (activeJob?.isActive == true) return
+        if (image == null) {
+            handleMtkError(
+                MtkError.InvalidImageOrSparse("Select a boot/recovery .img file before booting.", atStage = "FASTBOOT_BOOT")
+            )
+            return
+        }
+        val snap = usbSnapshot.value
+        if (snap.mode != DeviceMode.FASTBOOT && snap.mode != DeviceMode.FASTBOOTD) {
+            handleMtkError(
+                MtkError.FastbootProtocolError("boot", "Connect in Fastboot mode first (current: ${snap.mode.label}).", "FASTBOOT_BOOT")
+            )
+            return
+        }
+        executeBootInternal(image, logToTerminal = false)
+    }
+
+    private fun executeBootInternal(image: PickedFile, logToTerminal: Boolean) {
+        launchUsbJob(stage = "FASTBOOT_BOOT", label = "Boot ${image.name}") { token ->
+            if (!ensureConnected(token, "FASTBOOT_BOOT")) {
+                if (logToTerminal) appendTerminal(TerminalLineKind.CANCEL, "CANCEL Could not open USB device.")
+                return@launchUsbJob
+            }
+            val magic = StorageManagerHelper.detectHeaderMagic(
+                getApplication<Application>().contentResolver,
+                image.uri,
+                image.name
+            )
+            if (magic.kind == FileMagicKind.VENDOR_BOOT || magic.kind == FileMagicKind.VBMETA) {
+                val warn = "Warning: '${image.name}' has ${magic.badge} magic; temporary RAM boot usually expects ANDROID! boot/recovery image."
+                logger.warn("FB", warn)
+                if (logToTerminal) appendTerminal(TerminalLineKind.WARN, "WARN $warn")
+            }
+            lastTotalBytes = image.size
+            lastSentBytes = 0L
+            if (logToTerminal) {
+                appendTerminal(TerminalLineKind.TX, "TX  download:${"%08x".format(image.size)} + boot (${image.name})")
+            }
+            val res = fastbootEngine.downloadAndBoot(
+                resolver = getApplication<Application>().contentResolver,
+                imageUri = image.uri,
+                imageSize = image.size,
+                token = token
+            ) { p ->
+                lastSentBytes = p.sentBytes
+                lastTotalBytes = p.totalBytes
+                _fastbootState.update { it.copy(progress = p) }
+                val pct = if (p.totalBytes > 0) ((p.sentBytes * 100L) / p.totalBytes).toInt() else 0
+                val progressText = "${p.phase}: $pct% (${formatByteSize(p.sentBytes)} / ${formatByteSize(p.totalBytes)})" +
+                    if (p.speedMBps > 0.0) " • %.2f MB/s".format(p.speedMBps) else ""
+                if (logToTerminal) upsertTerminalProgress(progressText)
+                _operationState.value = OperationState.Running(
+                    stage = "FASTBOOT_BOOT",
+                    label = "${p.phase}: ${formatByteSize(p.sentBytes)} / ${formatByteSize(p.totalBytes)}",
+                    progress = if (p.totalBytes > 0) p.sentBytes.toFloat() / p.totalBytes else null,
+                    detail = if (p.speedMBps > 0.0) "%.2f MB/s".format(p.speedMBps) else ""
+                )
+            }
+            when (res) {
+                is FastbootEngine.FbResult.Ok -> {
+                    if (logToTerminal) appendTerminal(TerminalLineKind.OKAY, "OKAY Booted '${image.name}' temporarily from RAM.")
+                    recordSuccess(
+                        stage = "FASTBOOT_BOOT",
+                        title = "Boot Sent",
+                        message = "Temporarily booted '${image.name}' (${formatByteSize(image.size)}) OK."
+                    )
+                }
+                is FastbootEngine.FbResult.Err -> {
+                    if (logToTerminal) appendTerminal(TerminalLineKind.FAIL, "FAIL ${res.error.detail}")
+                    handleMtkError(res.error)
+                }
+            }
+        }
+    }
+
+    fun confirmVbmetaPatch() {
+        val modal = _vbmetaPatchModal.value ?: return
+        _vbmetaPatchModal.value = null
+        launchUsbJob(stage = "FASTBOOT_FLASH", label = "Patch & flash ${modal.partition}") { token ->
+            if (!ensureConnected(token, "FASTBOOT_FLASH")) return@launchUsbJob
+            val resolver = getApplication<Application>().contentResolver
+            val patchedResult = withContext(Dispatchers.IO) {
+                StorageManagerHelper.createPatchedVbmetaCopy(
+                    resolver = resolver,
+                    cacheDir = getApplication<Application>().cacheDir,
+                    sourceUri = Uri.parse(modal.uriString),
+                    sourceName = modal.fileName,
+                    disableVerity = modal.disableVerity,
+                    disableVerification = modal.disableVerification
+                )
+            }
+            val patchedFile = patchedResult.getOrElse { err ->
+                val mtkErr = MtkError.InvalidImageOrSparse(err.message ?: "Failed patching vbmeta copy.", "FASTBOOT_FLASH")
+                appendTerminal(TerminalLineKind.FAIL, "FAIL ${mtkErr.detail}")
+                handleMtkError(mtkErr)
+                return@launchUsbJob
+            }
+            try {
+                val flagsText = buildList {
+                    if (modal.disableVerity) add("disable-verity")
+                    if (modal.disableVerification) add("disable-verification")
+                }.joinToString(", ")
+                appendTerminal(TerminalLineKind.INFO, "Patched temp cache copy (0x7B flags: $flagsText). Original file untouched.")
+                val res = fastbootEngine.downloadAndFlash(
+                    resolver = resolver,
+                    imageUri = Uri.fromFile(patchedFile),
+                    imageSize = patchedFile.length(),
+                    partition = modal.partition,
+                    token = token
+                ) { p ->
+                    val pct = if (p.totalBytes > 0) ((p.sentBytes * 100L) / p.totalBytes).toInt() else 0
+                    upsertTerminalProgress("${p.phase}: $pct% (${formatByteSize(p.sentBytes)} / ${formatByteSize(p.totalBytes)})")
+                }
+                when (res) {
+                    is FastbootEngine.FbResult.Ok -> {
+                        appendTerminal(TerminalLineKind.OKAY, "OKAY Flashed patched copy to ${modal.partition}.")
+                        recordSuccess("FASTBOOT_FLASH", "Patched vbmeta Flashed", "Flashed temp-patched ${modal.fileName} to ${modal.partition}.")
+                    }
+                    is FastbootEngine.FbResult.Err -> {
+                        appendTerminal(TerminalLineKind.FAIL, "FAIL ${res.error.detail}")
+                        handleMtkError(res.error)
+                    }
+                }
+            } finally {
+                patchedFile.delete()
+            }
+        }
+    }
+
+    fun dismissVbmetaPatch() {
+        _vbmetaPatchModal.value = null
+    }
+
+    fun confirmDangerLock() {
+        val modal = _dangerLockModal.value ?: return
+        _dangerLockModal.value = null
+        sendRawTerminalWireCommand(modal.command)
+    }
+
+    fun dismissDangerLock() {
+        _dangerLockModal.value = null
     }
 
     fun executeTerminalCommand(rawInput: String) {
@@ -1742,28 +2151,33 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
         }
         appendTerminal(TerminalLineKind.COMMAND, "> $trimmed")
 
-        val lower = trimmed.lowercase(Locale.US)
-        when (lower) {
-            "clear" -> {
+        when (val cmd = FastbootCommandParser.parse(trimmed)) {
+            ParsedTerminalCommand.Clear -> {
                 clearTerminal()
                 return
             }
-            "help" -> {
-                appendTerminal(
-                    TerminalLineKind.INFO,
-                    "Available commands:\n" +
-                        "  fastboot devices      List attached USB device\n" +
-                        "  getvar all            Read all Fastboot variables\n" +
-                        "  getvar <name>         Query a single variable\n" +
-                        "  set_active <a|b>      Switch slot with read-back verify\n" +
-                        "  reboot-bootloader     Reboot to bootloader\n" +
-                        "  reboot-fastboot       Reboot to fastbootd\n" +
-                        "  reboot-recovery       Reboot to recovery\n" +
-                        "  clear                 Clear terminal output"
-                )
+            ParsedTerminalCommand.Help -> {
+                appendTerminal(TerminalLineKind.INFO, FastbootCommandParser.HELP_TEXT)
                 return
             }
-            "fastboot devices", "devices" -> {
+            ParsedTerminalCommand.History -> {
+                val hist = _terminalHistory.value
+                if (hist.isEmpty()) {
+                    appendTerminal(TerminalLineKind.INFO, "(history is empty)")
+                } else {
+                    appendTerminal(
+                        TerminalLineKind.LOCAL,
+                        hist.mapIndexed { idx, s -> "${idx + 1}. $s" }.joinToString("\n")
+                    )
+                }
+                return
+            }
+            ParsedTerminalCommand.Attach -> {
+                openFileBrowser(FileBrowserTarget.TERMINAL)
+                appendTerminal(TerminalLineKind.LOCAL, "Opening in-app file browser…")
+                return
+            }
+            ParsedTerminalCommand.Devices -> {
                 val snap = usbTransport.snapshot.value
                 if (snap.mode == DeviceMode.DISCONNECTED) {
                     appendTerminal(TerminalLineKind.INFO, "(no USB device detected)")
@@ -1777,56 +2191,355 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 return
             }
-        }
-
-        // Explicitly reject ADB commands rather than forwarding or mocking output
-        if (lower == "adb" || lower.startsWith("adb ") || lower == "getprop" || lower.startsWith("getprop ")) {
-            appendTerminal(
-                TerminalLineKind.FAIL,
-                "Not supported over raw Fastboot — requires ADB transport."
-            )
-            return
-        }
-
-        // Normalize common host fastboot syntax into raw wire commands
-        val wireCommand = when {
-            lower == "getvar all" -> "getvar:all"
-            lower.startsWith("getvar ") -> "getvar:${trimmed.substring(7).trim()}"
-            lower == "set_active a" || lower == "set_active b" -> "set_active:${lower.last()}"
-            lower == "reboot-fastboot" || lower == "reboot fastboot" -> "reboot-fastboot"
-            lower == "reboot-bootloader" || lower == "reboot bootloader" -> "reboot-bootloader"
-            lower == "reboot-recovery" || lower == "reboot recovery" -> "reboot-recovery"
-            lower.startsWith("fastboot ") -> {
-                val sub = trimmed.substring(9).trim()
-                when {
-                    sub.startsWith("getvar ", true) -> "getvar:${sub.substring(7).trim()}"
-                    else -> sub
-                }
-            }
-            else -> trimmed
-        }
-
-        // Safety guard against accidental destructive commands typed raw
-        if (wireCommand.startsWith("erase:", true) || wireCommand.startsWith("flash:", true)) {
-            val part = wireCommand.substringAfter(':').trim()
-            if (FastbootEngine.isProtectedPartition(part)) {
+            ParsedTerminalCommand.AdbUnsupported -> {
                 appendTerminal(
                     TerminalLineKind.FAIL,
-                    "BLOCKED: '$part' is a RED critical partition. Use the Flash tab confirmation gate."
+                    "ADB transport not implemented in raw Fastboot mode."
                 )
                 return
             }
+            ParsedTerminalCommand.Pwd -> {
+                appendTerminal(TerminalLineKind.LOCAL, _terminalCwd.value)
+                return
+            }
+            ParsedTerminalCommand.Drives -> {
+                val vols = StorageManagerHelper.listMountedVolumes(getApplication())
+                if (vols.isEmpty()) {
+                    appendTerminal(TerminalLineKind.WARN, "No mounted storage volumes detected.")
+                } else {
+                    val text = vols.joinToString("\n") { v ->
+                        val kind = when {
+                            v.isPrimary -> "INTERNAL"
+                            v.isUsbDrive -> "USB"
+                            else -> "REMOVABLE"
+                        }
+                        val cap = if (v.totalSpaceBytes > 0L) {
+                            "${formatByteSize(v.freeSpaceBytes)} free / ${formatByteSize(v.totalSpaceBytes)}"
+                        } else {
+                            "size unknown"
+                        }
+                        "[$kind] ${v.label} — ${v.rootDir.absolutePath} ($cap)"
+                    }
+                    appendTerminal(TerminalLineKind.LOCAL, text)
+                }
+                return
+            }
+            is ParsedTerminalCommand.Cd -> {
+                val vols = StorageManagerHelper.listMountedVolumes(getApplication())
+                val arg = cmd.path?.trim()
+                val argLower = arg?.lowercase(Locale.US)
+                val targetDir = when {
+                    arg.isNullOrBlank() || argLower == "download" || argLower == "downloads" ->
+                        StorageManagerHelper.downloadsDir()
+                    argLower == "internal" ->
+                        vols.firstOrNull { it.isPrimary }?.rootDir ?: StorageManagerHelper.storageRootDir()
+                    argLower == "sd" || argLower == "sdcard" || argLower == "microsd" ->
+                        vols.firstOrNull { it.isRemovable && !it.isUsbDrive }?.rootDir
+                            ?: vols.firstOrNull { it.isRemovable }?.rootDir
+                            ?: run {
+                                appendTerminal(TerminalLineKind.WARN, "No removable microSD card detected. Run 'drives' to inspect.")
+                                return
+                            }
+                    argLower == "usb" ->
+                        vols.firstOrNull { it.isUsbDrive }?.rootDir
+                            ?: vols.firstOrNull { it.isRemovable }?.rootDir
+                            ?: run {
+                                appendTerminal(TerminalLineKind.WARN, "No USB drive detected. Run 'drives' to inspect.")
+                                return
+                            }
+                    arg == ".." -> {
+                        val volRoot = StorageManagerHelper.findVolumeRootForPath(vols, File(_terminalCwd.value))
+                        val cur = File(_terminalCwd.value)
+                        if (volRoot != null && cur.canonicalPath == volRoot.canonicalPath) cur
+                        else cur.parentFile ?: StorageManagerHelper.storageRootDir()
+                    }
+                    arg.startsWith("/") -> File(arg)
+                    else -> {
+                        vols.firstOrNull { it.label.equals(arg, ignoreCase = true) || it.uuid.equals(arg, ignoreCase = true) }?.rootDir
+                            ?: File(_terminalCwd.value, arg)
+                    }
+                }
+                if (targetDir.exists() && targetDir.isDirectory && targetDir.canRead()) {
+                    _terminalCwd.value = targetDir.canonicalPath
+                    appendTerminal(TerminalLineKind.LOCAL, _terminalCwd.value)
+                } else {
+                    appendTerminal(
+                        TerminalLineKind.WARN,
+                        "Cannot open '${targetDir.path}' (missing or All Files Access not granted)."
+                    )
+                }
+                return
+            }
+            is ParsedTerminalCommand.Ls -> {
+                val dir = when {
+                    cmd.path == null -> File(_terminalCwd.value)
+                    cmd.path.startsWith("/") -> File(cmd.path)
+                    else -> File(_terminalCwd.value, cmd.path)
+                }
+                val res = StorageManagerHelper.listDirectory(
+                    dir = dir,
+                    filter = com.example.core.storage.FileFilterKind.ALL,
+                    sort = com.example.core.storage.FileSortMode.NAME,
+                    query = ""
+                )
+                res.fold(
+                    onSuccess = { list ->
+                        if (list.isEmpty()) {
+                            appendTerminal(TerminalLineKind.LOCAL, "(empty directory: ${dir.absolutePath})")
+                        } else {
+                            val lines = list.take(60).joinToString("\n") { e ->
+                                if (e.isDirectory) "d  ${e.name}/"
+                                else {
+                                    val badge = e.magic?.badge?.let { " [$it]" }.orEmpty()
+                                    "-  ${e.name}  (${formatByteSize(e.sizeBytes)})$badge"
+                                }
+                            }
+                            val extra = if (list.size > 60) "\n… (+${list.size - 60} more)" else ""
+                            appendTerminal(TerminalLineKind.LOCAL, lines + extra)
+                        }
+                    },
+                    onFailure = { e ->
+                        appendTerminal(
+                            TerminalLineKind.WARN,
+                            "ls failed: ${e.message}. Grant All Files Access or tap FILE to browse."
+                        )
+                    }
+                )
+                return
+            }
+            is ParsedTerminalCommand.Inspect -> {
+                val file = resolveTerminalFileRef(cmd.fileRef)
+                if (file == null) {
+                    appendTerminal(TerminalLineKind.FAIL, "File not found: '${cmd.fileRef}'. Tap FILE to attach it first.")
+                    return
+                }
+                vmScope.launch(Dispatchers.IO) {
+                    val magic = StorageManagerHelper.detectHeaderMagic(getApplication<Application>().contentResolver, file.uri, file.name)
+                    val warn = StorageManagerHelper.checkMagicMismatch(file.name, magic)
+                    appendTerminal(
+                        if (warn != null) TerminalLineKind.WARN else TerminalLineKind.INFO,
+                        "File: ${file.name}\nSize: ${formatByteSize(file.size)}\nMagic: ${magic.badge} — ${magic.detail}" +
+                            if (warn != null) "\nWARN: $warn" else ""
+                    )
+                }
+                return
+            }
+            is ParsedTerminalCommand.Hash -> {
+                val file = resolveTerminalFileRef(cmd.fileRef)
+                if (file == null) {
+                    appendTerminal(TerminalLineKind.FAIL, "File not found: '${cmd.fileRef}'. Tap FILE to attach it first.")
+                    return
+                }
+                appendTerminal(TerminalLineKind.INFO, "Computing streaming SHA-256 for ${file.name}…")
+                vmScope.launch(Dispatchers.IO) {
+                    val res = StorageManagerHelper.computeSha256(getApplication<Application>().contentResolver, file.uri)
+                    res.fold(
+                        onSuccess = { hex -> appendTerminal(TerminalLineKind.OKAY, "SHA-256 ${file.name}:\n$hex") },
+                        onFailure = { e -> appendTerminal(TerminalLineKind.FAIL, "Hash failed: ${e.message}") }
+                    )
+                }
+                return
+            }
+            is ParsedTerminalCommand.Unknown -> {
+                appendTerminal(TerminalLineKind.WARN, cmd.message)
+                return
+            }
+            is ParsedTerminalCommand.Boot -> {
+                val file = resolveTerminalFileRef(cmd.fileRef)
+                if (file == null) {
+                    appendTerminal(TerminalLineKind.FAIL, "File not found: '${cmd.fileRef}'. Tap FILE to attach a .img first.")
+                    return
+                }
+                if (requireFastbootOrWarn()) executeBootInternal(file, logToTerminal = true)
+                return
+            }
+            is ParsedTerminalCommand.Flash -> {
+                val file = resolveTerminalFileRef(cmd.fileRef)
+                if (file == null) {
+                    appendTerminal(TerminalLineKind.FAIL, "File not found: '${cmd.fileRef}'. Tap FILE to attach a .img first.")
+                    return
+                }
+                if (FastbootEngine.isProtectedPartition(cmd.partition)) {
+                    appendTerminal(
+                        TerminalLineKind.FAIL,
+                        "BLOCKED: '${cmd.partition}' is a RED protected partition. Use the Flash tab confirmation gate."
+                    )
+                    return
+                }
+                if (cmd.disableVerity || cmd.disableVerification) {
+                    val magic = StorageManagerHelper.detectHeaderMagic(
+                        getApplication<Application>().contentResolver,
+                        file.uri,
+                        file.name
+                    )
+                    if (magic.kind != FileMagicKind.VBMETA) {
+                        appendTerminal(
+                            TerminalLineKind.FAIL,
+                            "Refusing --disable-verity/--disable-verification on '${file.name}': expected AVB0 (vbmeta), got ${magic.badge}."
+                        )
+                        return
+                    }
+                    _vbmetaPatchModal.value = VbmetaPatchModalState(
+                        partition = cmd.partition,
+                        fileName = file.name,
+                        uriString = file.uri.toString(),
+                        sizeBytes = file.size,
+                        disableVerity = cmd.disableVerity,
+                        disableVerification = cmd.disableVerification
+                    )
+                    return
+                }
+                if (requireFastbootOrWarn()) {
+                    executeTerminalFlashInternal(cmd.partition, file)
+                }
+                return
+            }
+            is ParsedTerminalCommand.Erase -> {
+                if (FastbootEngine.isProtectedPartition(cmd.partition)) {
+                    appendTerminal(
+                        TerminalLineKind.FAIL,
+                        "BLOCKED: '${cmd.partition}' is a RED protected partition. Use the Flash tab confirmation gate."
+                    )
+                    return
+                }
+                if (requireFastbootOrWarn()) sendRawTerminalWireCommand("erase:${cmd.partition}")
+                return
+            }
+            is ParsedTerminalCommand.Flashing -> {
+                if (cmd.subcommand == "lock") {
+                    _dangerLockModal.value = DangerLockModalState(
+                        command = "flashing lock",
+                        detail = "Relocking the bootloader with custom ROMs, root, or disabled vbmeta WILL brick/bootloop the device and wipe userdata. Only confirm if 100% stock signed firmware is installed."
+                    )
+                    return
+                }
+                if (requireFastbootOrWarn()) sendRawTerminalWireCommand("flashing ${cmd.subcommand}")
+                return
+            }
+            is ParsedTerminalCommand.SetActive -> {
+                if (requireFastbootOrWarn()) sendRawTerminalWireCommand("set_active:${cmd.slot}")
+                return
+            }
+            is ParsedTerminalCommand.GetVar -> {
+                if (requireFastbootOrWarn()) sendRawTerminalWireCommand("getvar:${cmd.name}")
+                return
+            }
+            ParsedTerminalCommand.ContinueBoot -> {
+                if (requireFastbootOrWarn()) sendRawTerminalWireCommand("continue")
+                return
+            }
+            is ParsedTerminalCommand.Reboot -> {
+                val wire = when (cmd.target) {
+                    null, "system" -> "reboot"
+                    "bootloader" -> "reboot-bootloader"
+                    "fastboot", "fastbootd" -> "reboot-fastboot"
+                    "recovery" -> "reboot-recovery"
+                    else -> "reboot-${cmd.target}"
+                }
+                if (requireFastbootOrWarn()) sendRawTerminalWireCommand(wire)
+                return
+            }
+            ParsedTerminalCommand.PowerDown -> {
+                if (requireFastbootOrWarn()) sendRawTerminalWireCommand("powerdown")
+                return
+            }
+            is ParsedTerminalCommand.Oem -> {
+                if (requireFastbootOrWarn()) sendRawTerminalWireCommand("oem ${cmd.args}")
+                return
+            }
+            is ParsedTerminalCommand.SnapshotUpdate -> {
+                if (requireFastbootOrWarn()) sendRawTerminalWireCommand("snapshot-update:${cmd.action}")
+                return
+            }
+            is ParsedTerminalCommand.CreateLogicalPartition -> {
+                if (requireFastbootOrWarn(userspaceHint = true)) {
+                    sendRawTerminalWireCommand("create-logical-partition:${cmd.name}:${cmd.size}")
+                }
+                return
+            }
+            is ParsedTerminalCommand.DeleteLogicalPartition -> {
+                if (requireFastbootOrWarn(userspaceHint = true)) {
+                    sendRawTerminalWireCommand("delete-logical-partition:${cmd.name}")
+                }
+                return
+            }
+            is ParsedTerminalCommand.ResizeLogicalPartition -> {
+                if (requireFastbootOrWarn(userspaceHint = true)) {
+                    sendRawTerminalWireCommand("resize-logical-partition:${cmd.name}:${cmd.size}")
+                }
+                return
+            }
         }
+    }
 
+    private fun requireFastbootOrWarn(userspaceHint: Boolean = false): Boolean {
         val snap = usbSnapshot.value
         if (snap.mode != DeviceMode.FASTBOOT && snap.mode != DeviceMode.FASTBOOTD) {
             appendTerminal(
                 TerminalLineKind.FAIL,
                 "FAIL Not connected in Fastboot mode (current: ${snap.mode.label})."
             )
-            return
+            return false
         }
+        if (userspaceHint && snap.mode != DeviceMode.FASTBOOTD) {
+            appendTerminal(
+                TerminalLineKind.WARN,
+                "WARN Dynamic logical partition commands typically require fastbootd (userspace). Run 'reboot fastboot' if rejected."
+            )
+        }
+        return true
+    }
 
+    private fun executeTerminalFlashInternal(partition: String, image: PickedFile) {
+        launchUsbJob(stage = "FASTBOOT_FLASH", label = "Flash $partition") { token ->
+            if (!ensureConnected(token, "FASTBOOT_FLASH")) {
+                appendTerminal(TerminalLineKind.CANCEL, "CANCEL Could not open USB device.")
+                return@launchUsbJob
+            }
+            val magic = StorageManagerHelper.detectHeaderMagic(
+                getApplication<Application>().contentResolver,
+                image.uri,
+                image.name
+            )
+            StorageManagerHelper.checkPartitionMagicWarning(partition, magic)?.let { warn ->
+                appendTerminal(TerminalLineKind.WARN, "WARN $warn")
+            }
+            appendTerminal(TerminalLineKind.TX, "TX  download:${"%08x".format(image.size)} -> flash:$partition")
+            val res = fastbootEngine.downloadAndFlash(
+                resolver = getApplication<Application>().contentResolver,
+                imageUri = image.uri,
+                imageSize = image.size,
+                partition = partition,
+                token = token
+            ) { p ->
+                lastSentBytes = p.sentBytes
+                lastTotalBytes = p.totalBytes
+                _fastbootState.update { it.copy(progress = p) }
+                val pct = if (p.totalBytes > 0) ((p.sentBytes * 100L) / p.totalBytes).toInt() else 0
+                val text = "${p.phase}: $pct% (${formatByteSize(p.sentBytes)} / ${formatByteSize(p.totalBytes)})" +
+                    if (p.speedMBps > 0.0) " • %.2f MB/s".format(p.speedMBps) else ""
+                upsertTerminalProgress(text)
+                _operationState.value = OperationState.Running(
+                    stage = "FASTBOOT_FLASH",
+                    label = "${p.phase}: ${formatByteSize(p.sentBytes)} / ${formatByteSize(p.totalBytes)}",
+                    progress = if (p.totalBytes > 0) p.sentBytes.toFloat() / p.totalBytes else null,
+                    detail = if (p.speedMBps > 0.0) "%.2f MB/s".format(p.speedMBps) else ""
+                )
+            }
+            when (res) {
+                is FastbootEngine.FbResult.Ok -> {
+                    appendTerminal(TerminalLineKind.OKAY, "OKAY Flashed '${image.name}' -> $partition.")
+                    recordSuccess("FASTBOOT_FLASH", "Flash Complete", "Flashed $partition (${formatByteSize(image.size)}) OK.")
+                }
+                is FastbootEngine.FbResult.Err -> {
+                    appendTerminal(TerminalLineKind.FAIL, "FAIL ${res.error.detail}")
+                    handleMtkError(res.error)
+                }
+            }
+        }
+    }
+
+    private fun sendRawTerminalWireCommand(wireCommand: String) {
         launchUsbJob(stage = "FASTBOOT_CMD", label = wireCommand) { token ->
             if (!ensureConnected(token, "FASTBOOT_CMD")) {
                 appendTerminal(TerminalLineKind.CANCEL, "CANCEL Could not open USB device.")
@@ -2037,7 +2750,14 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
 
     fun exportFullLogText(): String = logger.exportText(_attemptSummary.value)
 
-    fun exportAttemptReportText(): String = logger.exportAttemptReport(_attemptSummary.value)
+    fun exportAttemptReportText(attemptIdFilter: Long? = null): String {
+        val summary = if (attemptIdFilter != null && attemptIdFilter > 0L) {
+            logger.attemptHistory.value.firstOrNull { it.attemptId == attemptIdFilter } ?: _attemptSummary.value
+        } else {
+            _attemptSummary.value
+        }
+        return logger.exportAttemptReport(summary, attemptIdFilter)
+    }
 
     fun writeLogsToUri(uri: Uri) {
         val text = exportFullLogText()
@@ -2068,15 +2788,17 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
     // --- Attempt Summary & Error Handling Helpers ---
 
     private fun recordSuccess(stage: String, title: String, message: String) {
-        _attemptSummary.value = AttemptSummary(
-            attemptId = logger.currentAttemptId.value,
-            status = AttemptStatus.OK,
-            code = "OK",
-            title = title,
-            detail = message,
-            nextStep = "Proceed to the next action or safely disconnect USB.",
-            stage = stage,
-            timestampText = logger.nowTimeText()
+        _attemptSummary.value = logger.enrichAndStoreSummary(
+            AttemptSummary(
+                attemptId = logger.currentAttemptId.value,
+                status = AttemptStatus.OK,
+                code = "OK",
+                title = title,
+                detail = message,
+                nextStep = "Proceed to the next action or safely disconnect USB.",
+                stage = stage,
+                timestampText = logger.nowTimeText()
+            )
         )
         _operationState.value = OperationState.Success(stage = stage, message = message)
     }
@@ -2085,15 +2807,17 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
         error: MtkError,
         attemptIdOverride: Long? = null
     ) {
-        _attemptSummary.value = AttemptSummary(
-            attemptId = attemptIdOverride ?: logger.currentAttemptId.value,
-            status = error.status,
-            code = error.code,
-            title = error.title,
-            detail = error.detail,
-            nextStep = error.nextStep,
-            stage = error.stage,
-            timestampText = logger.nowTimeText()
+        _attemptSummary.value = logger.enrichAndStoreSummary(
+            AttemptSummary(
+                attemptId = attemptIdOverride ?: logger.currentAttemptId.value,
+                status = error.status,
+                code = error.code,
+                title = error.title,
+                detail = error.detail,
+                nextStep = error.nextStep,
+                stage = error.stage,
+                timestampText = logger.nowTimeText()
+            )
         )
     }
 

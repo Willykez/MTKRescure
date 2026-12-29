@@ -30,14 +30,48 @@ class EventLogger(
     private val _attemptEntries = MutableStateFlow<List<LogEntry>>(emptyList())
     val attemptEntries: StateFlow<List<LogEntry>> = _attemptEntries.asStateFlow()
 
+    private val _attemptHistory = MutableStateFlow<List<AttemptSummary>>(emptyList())
+    val attemptHistory: StateFlow<List<AttemptSummary>> = _attemptHistory.asStateFlow()
+
+    @Volatile
+    private var currentAttemptStartMs: Long = 0L
+
+    @Volatile
+    private var currentAttemptFirstTxLatencyMs: Long? = null
+
     fun nowTimeText(): String = timeFormat.get()?.format(Date(System.currentTimeMillis())) ?: ""
 
     fun startAttempt(label: String): Long {
         val id = attemptCounter.incrementAndGet()
+        currentAttemptStartMs = System.currentTimeMillis()
+        currentAttemptFirstTxLatencyMs = null
         _currentAttemptId.value = id
         _attemptEntries.value = emptyList()
         log(LogLevel.INFO, "ATTEMPT", "=== Attempt #$id started: $label ===", code = "START", attemptIdOverride = id)
         return id
+    }
+
+    fun recordFirstTxLatencyIfUnset(latencyMs: Long) {
+        if (currentAttemptFirstTxLatencyMs == null && latencyMs >= 0L) {
+            currentAttemptFirstTxLatencyMs = latencyMs
+        }
+    }
+
+    fun currentAttemptDurationMs(): Long? {
+        val start = currentAttemptStartMs
+        return if (start > 0L) (System.currentTimeMillis() - start).coerceAtLeast(0L) else null
+    }
+
+    fun enrichAndStoreSummary(summary: AttemptSummary): AttemptSummary {
+        val enriched = summary.copy(
+            durationMs = summary.durationMs ?: currentAttemptDurationMs(),
+            firstTxLatencyMs = summary.firstTxLatencyMs ?: currentAttemptFirstTxLatencyMs
+        )
+        _attemptHistory.update { list ->
+            val withoutSame = list.filterNot { it.attemptId == enriched.attemptId }
+            (listOf(enriched) + withoutSame).take(20)
+        }
+        return enriched
     }
 
     fun log(
@@ -99,12 +133,13 @@ class EventLogger(
     fun clear() {
         _entries.value = emptyList()
         _attemptEntries.value = emptyList()
+        _attemptHistory.value = emptyList()
     }
 
     fun formatLine(entry: LogEntry): String =
         "${entry.timeText}  @LOG  ${entry.code}  ${entry.source}  ${entry.message}"
 
-    fun exportAttemptReport(summary: AttemptSummary?): String {
+    fun exportAttemptReport(summary: AttemptSummary?, attemptIdFilter: Long? = null): String {
         val sb = StringBuilder()
         sb.appendLine("# MtkRescue Attempt Report")
         if (summary != null) {
@@ -114,13 +149,21 @@ class EventLogger(
             sb.appendLine("TITLE: ${summary.title}")
             sb.appendLine("DETAIL: ${summary.detail}")
             sb.appendLine("NEXT_STEP: ${summary.nextStep}")
+            summary.durationMs?.let { sb.appendLine("DURATION_MS: $it") }
+            summary.firstTxLatencyMs?.let { sb.appendLine("FIRST_TX_LATENCY_MS: $it") }
             sb.appendLine("TIME: ${summary.timestampText}")
         } else {
             sb.appendLine("STATUS: NO_ATTEMPT_RECORDED")
         }
         sb.appendLine()
         sb.appendLine("# RECENT EVENTS (THIS ATTEMPT)")
-        val list = _attemptEntries.value
+        val list = if (attemptIdFilter != null && attemptIdFilter > 0L) {
+            _entries.value.filter { it.attemptId == attemptIdFilter }
+        } else if (attemptIdFilter == -1L) {
+            _entries.value
+        } else {
+            _attemptEntries.value
+        }
         for (entry in list) {
             sb.appendLine(formatLine(entry))
         }
@@ -134,6 +177,8 @@ class EventLogger(
         sb.appendLine("# Entries: ${snapshot.size}")
         if (summary != null) {
             sb.appendLine("# Final Attempt #${summary.attemptId}: ${summary.status.label} | ${summary.code} | stage=${summary.stage}")
+            summary.durationMs?.let { sb.appendLine("# Duration: ${it}ms") }
+            summary.firstTxLatencyMs?.let { sb.appendLine("# First TX Latency: ${it}ms") }
             sb.appendLine("# Detail: ${summary.detail}")
         }
         sb.appendLine()
