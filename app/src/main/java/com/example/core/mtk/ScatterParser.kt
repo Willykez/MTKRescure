@@ -40,17 +40,18 @@ data class ScatterPartition(
         get() = localUri != null && localSizeBytes != null && localSizeBytes >= 0L
 
     val exceedsSlot: Boolean
-        get() = isFound && partitionSizeBytes > 0L && (localSizeBytes ?: 0L) > partitionSizeBytes
+        get() = isFound && partitionSizeBytes != 0L && (localSizeBytes ?: 0L).toULong() > partitionSizeBytes.toULong()
 
     val fitsSlot: Boolean
-        get() = isFound && (partitionSizeBytes <= 0L || (localSizeBytes ?: 0L) <= partitionSizeBytes)
+        get() = isFound && (partitionSizeBytes == 0L || (localSizeBytes ?: 0L).toULong() <= partitionSizeBytes.toULong())
 
     fun sizeBadgeText(): String {
+        if (!isDownload) return "is_download: false • skipped"
         if (!isFound) return "Image missing: ${fileName.ifBlank { "$name.img" }}"
         val local = localSizeBytes ?: return "Image found"
         return when {
-            partitionSizeBytes <= 0L -> "Found (${formatByteSize(local)})"
-            local > partitionSizeBytes -> "Exceeds slot! (${formatByteSize(local)} / ${formatByteSize(partitionSizeBytes)})"
+            partitionSizeBytes == 0L -> "Found (${formatByteSize(local)})"
+            local.toULong() > partitionSizeBytes.toULong() -> "Exceeds slot! (${formatByteSize(local)} / ${formatByteSize(partitionSizeBytes)})"
             else -> "Fits (${formatByteSize(local)} / ${formatByteSize(partitionSizeBytes)})"
         }
     }
@@ -137,7 +138,7 @@ object ScatterParser {
     fun parseFromFolderTree(
         resolver: ContentResolver,
         treeUri: Uri
-    ): Result<ScatterParseResult> = runCatching {
+    ): Result<ScatterParseResult> = try {
         val children = listTreeChildren(resolver, treeUri)
         val folderName = resolveTreeDisplayName(resolver, treeUri)
 
@@ -173,21 +174,35 @@ object ScatterParser {
             }
         }
 
-        parsed.copy(
-            partitions = matched,
-            folderName = folderName,
-            sourceTreeUri = treeUri,
-            scatterUri = scatterDoc.uri
+        Result.success(
+            parsed.copy(
+                partitions = matched,
+                folderName = folderName,
+                sourceTreeUri = treeUri,
+                scatterUri = scatterDoc.uri
+            )
         )
+    } catch (se: SecurityException) {
+        Result.failure(
+            SecurityException("SAF folder permission was revoked — re-select the firmware folder.", se)
+        )
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 
     fun parseSingleFile(
         resolver: ContentResolver,
         scatterUri: Uri,
         displayName: String
-    ): Result<ScatterParseResult> = runCatching {
+    ): Result<ScatterParseResult> = try {
         val text = readStreamText(resolver, scatterUri)
-        parseTextInternal(text, displayName).copy(scatterUri = scatterUri)
+        Result.success(parseTextInternal(text, displayName).copy(scatterUri = scatterUri))
+    } catch (se: SecurityException) {
+        Result.failure(
+            SecurityException("SAF file permission was revoked — re-select the scatter file.", se)
+        )
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 
     internal fun parseTextInternal(

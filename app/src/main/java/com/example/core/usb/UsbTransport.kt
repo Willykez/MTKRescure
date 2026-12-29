@@ -12,6 +12,8 @@ import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
 import android.os.Build
+import android.os.SystemClock
+import androidx.core.content.ContextCompat
 import com.example.core.log.EventLogger
 import com.example.core.model.CancellationToken
 import com.example.core.model.DeviceMode
@@ -28,8 +30,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
+
+class UsbDetachedException(message: String) : IOException(message)
 
 data class UsbDeviceSnapshot(
     val deviceName: String = "",
@@ -72,6 +79,8 @@ class UsbTransport(
         const val FASTBOOT_SUBCLASS = 0x42
         const val FASTBOOT_PROTOCOL = 0x03
 
+        const val STAGE_DEVICE_DETACHED = "DEVICE_DETACHED"
+
         // USB CDC-ACM setup constants
         private const val CDC_REQ_TYPE_CLASS_IF = 0x21
         private const val CDC_SET_LINE_CODING = 0x20
@@ -86,6 +95,14 @@ class UsbTransport(
         context.getSystemService(Context.USB_SERVICE) as? UsbManager
 
     private val ioLock = ReentrantLock()
+
+    val detachedFlag = AtomicBoolean(false)
+    private val activeTransferCount = AtomicInteger(0)
+    private val lastAttachElapsedMs = AtomicLong(0L)
+    private val attachEpoch = AtomicLong(0L)
+
+    @Volatile
+    private var lastAttachDeviceName: String? = null
 
     @Volatile
     private var activeDevice: UsbDevice? = null
@@ -114,14 +131,29 @@ class UsbTransport(
     @Volatile
     private var receiverRegistered = false
 
+    @Volatile
+    var onMtkDeviceAttached: ((device: UsbDevice, mode: DeviceMode, attachElapsedMs: Long, epoch: Long) -> Unit)? = null
+
+    @Volatile
+    var onMtkPermissionGranted: ((device: UsbDevice, mode: DeviceMode, attachElapsedMs: Long) -> Unit)? = null
+
+    @Volatile
+    var onActiveDeviceDetached: ((device: UsbDevice, stage: String) -> Unit)? = null
+
     private val _snapshot = MutableStateFlow(UsbDeviceSnapshot())
     val snapshot: StateFlow<UsbDeviceSnapshot> = _snapshot.asStateFlow()
 
     val isOpen: Boolean
-        get() = activeConnection != null && endpointIn != null && endpointOut != null
+        get() = !detachedFlag.get() && activeConnection != null && endpointIn != null && endpointOut != null
+
+    val isDetached: Boolean
+        get() = detachedFlag.get()
 
     val currentMode: DeviceMode
         get() = _snapshot.value.mode
+
+    val currentAttachElapsedMs: Long
+        get() = lastAttachElapsedMs.get()
 
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -134,26 +166,52 @@ class UsbTransport(
             }
             when (action) {
                 UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
+                    val attachMs = SystemClock.elapsedRealtime()
                     if (device != null) {
                         val mode = detectMode(device)
+                        val isMtk = mode == DeviceMode.PRELOADER || mode == DeviceMode.BROM
+                        lastAttachElapsedMs.set(attachMs)
+                        lastAttachDeviceName = device.deviceName
+                        val epoch = attachEpoch.incrementAndGet()
+                        // Fresh attach supersedes any previous detach flag for a new session
+                        if (activeConnection == null) {
+                            detachedFlag.set(false)
+                        }
                         logger.info(
                             "USB",
                             "Attached ${device.vendorId.toHex16()}:${device.productId.toHex16()} (${mode.label}) path=${device.deviceName}"
                         )
+                        if (isMtk) {
+                            // Dispatch immediately BEFORE heavy UI snapshot work when armed
+                            onMtkDeviceAttached?.invoke(device, mode, attachMs, epoch)
+                        }
                     }
                     scanDevices()
                 }
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                     if (device != null) {
+                        val matchesActive = activeDevice?.deviceName == device.deviceName
+                        val matchesPending = pendingPermissionDeviceName == device.deviceName
+                        val mode = detectMode(device)
                         logger.warn(
                             "USB",
-                            "Detached ${device.vendorId.toHex16()}:${device.productId.toHex16()} path=${device.deviceName}"
+                            "Detached ${device.vendorId.toHex16()}:${device.productId.toHex16()} (${mode.label}) path=${device.deviceName} stage=$STAGE_DEVICE_DETACHED"
                         )
-                        if (pendingPermissionDeviceName == device.deviceName) {
+                        if (matchesPending) {
                             pendingPermissionDeferred?.complete(false)
+                            pendingPermissionDeviceName = null
                         }
-                        if (activeDevice?.deviceName == device.deviceName) {
-                            disconnect()
+                        if (matchesActive) {
+                            // Set detachedFlag FIRST (lock-free) so in-flight bulkWrite/bulkRead stops cleanly
+                            detachedFlag.set(true)
+                            // Only close directly if no bulkTransfer is mid-call; otherwise active coroutine
+                            // closes safely in its NonCancellable finally block to prevent double-close races.
+                            if (activeTransferCount.get() == 0) {
+                                disconnect(stage = STAGE_DEVICE_DETACHED)
+                            }
+                            onActiveDeviceDetached?.invoke(device, STAGE_DEVICE_DETACHED)
+                        } else if (matchesPending) {
+                            onActiveDeviceDetached?.invoke(device, STAGE_DEVICE_DETACHED)
                         }
                     }
                     scanDevices()
@@ -172,7 +230,19 @@ class UsbTransport(
                         "Permission ${if (granted) "GRANTED" else "DENIED"} (extra=$grantedExtra, mgr=$grantedByManager) " +
                             "for ${device?.vendorId?.toHex16() ?: "????"}:${device?.productId?.toHex16() ?: "????"}"
                     )
-                    pendingPermissionDeferred?.complete(granted)
+                    val deferred = pendingPermissionDeferred
+                    if (granted && device != null && deferred == null) {
+                        // Armed auto-handshake flow (no coroutine awaiting deferred): launch immediately!
+                        val mode = detectMode(device)
+                        if (mode == DeviceMode.PRELOADER || mode == DeviceMode.BROM) {
+                            pendingPermissionDeviceName = null
+                            val attachMs = lastAttachElapsedMs.get().takeIf { it > 0L }
+                                ?: SystemClock.elapsedRealtime()
+                            onMtkPermissionGranted?.invoke(device, mode, attachMs)
+                        }
+                    } else {
+                        pendingPermissionDeferred?.complete(granted)
+                    }
                     scanDevices()
                 }
             }
@@ -186,11 +256,12 @@ class UsbTransport(
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
             addAction(permissionAction)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            context.registerReceiver(usbReceiver, filter)
-        }
+        ContextCompat.registerReceiver(
+            context,
+            usbReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
         receiverRegistered = true
         logger.info("USB", "Dynamic USB BroadcastReceiver registered action=$permissionAction")
         scanDevices()
@@ -251,7 +322,8 @@ class UsbTransport(
         }
         val list = manager.deviceList.values.toList()
         if (list.isEmpty()) {
-            if (activeConnection == null) {
+            lastAttachDeviceName = null
+            if (activeConnection == null || detachedFlag.get()) {
                 _snapshot.value = UsbDeviceSnapshot()
             } else {
                 _snapshot.value = _snapshot.value.copy(matchedDeviceCount = 0)
@@ -266,8 +338,20 @@ class UsbTransport(
             ?: list.first()
 
         val mode = detectMode(selected)
+        if ((mode == DeviceMode.BROM || mode == DeviceMode.PRELOADER) &&
+            lastAttachDeviceName != selected.deviceName
+        ) {
+            val nowMs = SystemClock.elapsedRealtime()
+            lastAttachElapsedMs.set(nowMs)
+            lastAttachDeviceName = selected.deviceName
+            val epoch = attachEpoch.incrementAndGet()
+            if (activeConnection == null) {
+                detachedFlag.set(false)
+            }
+            onMtkDeviceAttached?.invoke(selected, mode, nowMs, epoch)
+        }
         val hasPerm = manager.hasPermission(selected)
-        val isSameActive = activeConnection != null && activeDevice?.deviceName == selected.deviceName
+        val isSameActive = !detachedFlag.get() && activeConnection != null && activeDevice?.deviceName == selected.deviceName
         val chosenInterface = selectDataInterface(selected, mode)
         val ctrlIntf = if (mode == DeviceMode.BROM || mode == DeviceMode.PRELOADER) {
             selectCdcControlInterface(selected)?.takeIf { it.id != chosenInterface?.id }
@@ -400,6 +484,51 @@ class UsbTransport(
         data class Failed(val error: MtkError) : UsbOpenResult
     }
 
+    fun findAttachedMtkDevice(): UsbDevice? {
+        val manager = usbManager ?: return null
+        val list = manager.deviceList.values.toList()
+        return list.firstOrNull { detectMode(it) == DeviceMode.BROM }
+            ?: list.firstOrNull { detectMode(it) == DeviceMode.PRELOADER }
+    }
+
+    fun hasPermission(device: UsbDevice): Boolean = usbManager?.hasPermission(device) == true
+
+    fun requestPermissionImmediate(device: UsbDevice): Boolean {
+        val manager = usbManager ?: return false
+        if (manager.hasPermission(device)) return true
+        return try {
+            pendingPermissionDeviceName = device.deviceName
+            pendingPermissionDeferred = null
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val intent = Intent(permissionAction).apply {
+                setPackage(context.packageName)
+            }
+            val pi = PendingIntent.getBroadcast(context, 0, intent, flags)
+            logger.info(
+                "USB",
+                "Immediate USB permission request for ${device.vendorId.toHex16()}:${device.productId.toHex16()} " +
+                    "(FLAG_MUTABLE=${Build.VERSION.SDK_INT >= Build.VERSION_CODES.S})"
+            )
+            manager.requestPermission(device, pi)
+            true
+        } catch (e: RuntimeException) {
+            logger.warn("USB", "requestPermissionImmediate failed: ${e.message}")
+            pendingPermissionDeviceName = null
+            false
+        }
+    }
+
+    suspend fun openDeviceDirect(
+        device: UsbDevice,
+        stage: String = "PRELOADER_HANDSHAKE"
+    ): UsbOpenResult = withContext(Dispatchers.IO) {
+        openDevice(device, stage)
+    }
+
     suspend fun requestPermissionAndOpen(
         timeoutMs: Long = 20_000L,
         stage: String = "USB_PERMISSION",
@@ -488,29 +617,57 @@ class UsbTransport(
             null
         }
 
+        // Claim CDC Comm interface non-fatally (may be absent or rejected in BROM 0E8D:0003)
+        var claimedCtrl: UsbInterface? = null
         if (ctrlIntf != null) {
-            val ctrlClaimed = conn.claimInterface(ctrlIntf, true)
+            val ctrlClaimed = try {
+                conn.claimInterface(ctrlIntf, true)
+            } catch (e: RuntimeException) {
+                logger.warn(
+                    "USB",
+                    "CDC Comm IF#${ctrlIntf.id} (class=0x%02X) claim threw: ${e.message}"
+                        .format(ctrlIntf.interfaceClass)
+                )
+                false
+            }
             logger.info(
                 "USB",
                 "CDC Comm IF#${ctrlIntf.id} (class=0x%02X) claim(force=true) -> $ctrlClaimed"
                     .format(ctrlIntf.interfaceClass)
             )
-            if (ctrlClaimed) controlInterface = ctrlIntf
+            if (ctrlClaimed) claimedCtrl = ctrlIntf
         }
 
-        val claimed = conn.claimInterface(dataIntf, true)
+        // Explicitly claim CDC Data / bulk interface and log the exact boolean return value
+        val claimed = try {
+            conn.claimInterface(dataIntf, true)
+        } catch (e: RuntimeException) {
+            logger.error(
+                "USB",
+                "CDC Data IF#${dataIntf.id} (class=0x%02X) claim(force=true) threw: ${e.message}"
+                    .format(dataIntf.interfaceClass)
+            )
+            false
+        }
+        logger.info(
+            "USB",
+            "CDC Data IF#${dataIntf.id} (class=0x%02X) claim(force=true) -> $claimed"
+                .format(dataIntf.interfaceClass)
+        )
         if (!claimed) {
-            safeCloseConnection(conn, null, controlInterface, stage)
-            controlInterface = null
+            safeCloseConnection(conn, null, claimedCtrl, stage)
             return UsbOpenResult.Failed(
-                MtkError.UsbIoError(stage, "claimInterface(IF#${dataIntf.id}, force=true) failed.")
+                MtkError.UsbIoError(
+                    stage,
+                    "CDC Data IF#${dataIntf.id} (class=0x%02X) claim(force=true) -> false"
+                        .format(dataIntf.interfaceClass)
+                )
             )
         }
 
         val (inEp, outEp) = findBulkEndpoints(dataIntf)
         if (inEp == null || outEp == null) {
-            safeCloseConnection(conn, dataIntf, controlInterface, stage)
-            controlInterface = null
+            safeCloseConnection(conn, dataIntf, claimedCtrl, stage)
             return UsbOpenResult.Failed(
                 MtkError.UsbIoError(stage, "Bulk IN/OUT endpoints missing on IF#${dataIntf.id}.")
             )
@@ -518,15 +675,17 @@ class UsbTransport(
 
         var cdcConfigured = false
         if (mode == DeviceMode.BROM || mode == DeviceMode.PRELOADER) {
-            // Always address CDC-ACM controlTransfers to the CDC Comm interface (class 0x02) when present
+            // Non-fatal in BROM (0E8D:0003); target CDC Comm interface (0x02) when present
             val targetIfIndex = ctrlIntf?.id ?: dataIntf.id
             val targetIfClass = ctrlIntf?.interfaceClass ?: dataIntf.interfaceClass
             cdcConfigured = configureCdcAcm(conn, targetIfIndex, targetIfClass)
         }
 
+        detachedFlag.set(false)
         activeDevice = device
         activeConnection = conn
         activeInterface = dataIntf
+        controlInterface = claimedCtrl
         endpointIn = inEp
         endpointOut = outEp
 
@@ -575,6 +734,7 @@ class UsbTransport(
     /**
      * Sends CDC-ACM SET_LINE_CODING (0x20, 115200 8N1) and SET_CONTROL_LINE_STATE (0x22, DTR|RTS = 0x03)
      * with bmRequestType = 0x21 (Class, Interface, Host-to-Device) targeting the CDC Comm interface when present.
+     * Non-fatal so BROM mode (0E8D:0003) proceeds straight to 0xA0 TX.
      */
     private fun configureCdcAcm(
         conn: UsbDeviceConnection,
@@ -588,24 +748,32 @@ class UsbTransport(
             0x00, // no parity
             0x08  // 8 data bits
         )
-        val lcResult = conn.controlTransfer(
-            CDC_REQ_TYPE_CLASS_IF,
-            CDC_SET_LINE_CODING,
-            0,
-            interfaceIndex,
-            lineCoding,
-            lineCoding.size,
-            500
-        )
-        val ctrlResult = conn.controlTransfer(
-            CDC_REQ_TYPE_CLASS_IF,
-            CDC_SET_CONTROL_LINE_STATE,
-            CDC_CONTROL_DTR_RTS,
-            interfaceIndex,
-            null,
-            0,
-            500
-        )
+        val lcResult = try {
+            conn.controlTransfer(
+                CDC_REQ_TYPE_CLASS_IF,
+                CDC_SET_LINE_CODING,
+                0,
+                interfaceIndex,
+                lineCoding,
+                lineCoding.size,
+                150
+            )
+        } catch (_: RuntimeException) {
+            -1
+        }
+        val ctrlResult = try {
+            conn.controlTransfer(
+                CDC_REQ_TYPE_CLASS_IF,
+                CDC_SET_CONTROL_LINE_STATE,
+                CDC_CONTROL_DTR_RTS,
+                interfaceIndex,
+                null,
+                0,
+                150
+            )
+        } catch (_: RuntimeException) {
+            -1
+        }
         logger.tx(
             "CDC",
             "IF#$interfaceIndex(class=0x%02X) SET_LINE_CODING(0x20,115200 8N1)->$lcResult | SET_CONTROL_LINE_STATE(0x22,DTR|RTS=0x03)->$ctrlResult"
@@ -616,14 +784,16 @@ class UsbTransport(
 
     /**
      * Guaranteed NonCancellable session teardown for coroutine finally blocks.
+     * Always tags teardown as DEVICE_DETACHED when detachedFlag is raised.
      */
     suspend fun closeSessionSafely(stage: String) {
+        val effectiveStage = if (detachedFlag.get()) STAGE_DEVICE_DETACHED else stage
         withContext(NonCancellable + Dispatchers.IO) {
             ioLock.withLock {
                 val hadConnection = activeConnection != null
-                closeLocked(stage)
+                closeLocked(effectiveStage)
                 if (hadConnection) {
-                    logger.info("USB", "Session teardown complete (stage=$stage): interfaces released & FD closed.")
+                    logger.info("USB", "Session teardown complete (stage=$effectiveStage): interfaces released & FD closed.")
                 }
             }
             scanDevices()
@@ -631,11 +801,12 @@ class UsbTransport(
     }
 
     fun disconnect(stage: String = "MANUAL_DISCONNECT") {
+        val effectiveStage = if (detachedFlag.get() && stage == "MANUAL_DISCONNECT") STAGE_DEVICE_DETACHED else stage
         ioLock.withLock {
             val hadConnection = activeConnection != null
-            closeLocked(stage)
+            closeLocked(effectiveStage)
             if (hadConnection) {
-                logger.info("USB", "USB connection closed and interface released (stage=$stage).")
+                logger.info("USB", "USB connection closed and interface released (stage=$effectiveStage).")
             }
         }
         scanDevices()
@@ -720,15 +891,33 @@ class UsbTransport(
             "Invalid bulkWrite bounds: offset=$offset length=$length size=${data.size}"
         }
         if (length == 0) return
-        val conn = activeConnection ?: throw IOException("USB not connected.")
-        val outEp = endpointOut ?: throw IOException("Bulk OUT endpoint unavailable.")
+        if (detachedFlag.get()) {
+            throw UsbDetachedException("USB device detached ($STAGE_DEVICE_DETACHED) before write.")
+        }
+        val conn = activeConnection ?: throw UsbDetachedException("USB not connected.")
+        val outEp = endpointOut ?: throw UsbDetachedException("Bulk OUT endpoint unavailable.")
         var sent = 0
         val totalLong = length.toLong()
         while (sent < length) {
             token?.throwIfCancelled()
+            if (detachedFlag.get() || activeConnection == null) {
+                throw UsbDetachedException("USB device detached ($STAGE_DEVICE_DETACHED) after $sent/$length bytes.")
+            }
             val toSend = minOf(chunkSize, length - sent)
-            val written = ioLock.withLock {
-                conn.bulkTransfer(outEp, data, offset + sent, toSend, timeoutMs)
+            activeTransferCount.incrementAndGet()
+            val written = try {
+                ioLock.withLock {
+                    if (detachedFlag.get() || activeConnection == null) {
+                        -2
+                    } else {
+                        conn.bulkTransfer(outEp, data, offset + sent, toSend, timeoutMs)
+                    }
+                }
+            } finally {
+                activeTransferCount.decrementAndGet()
+            }
+            if (written == -2 || (written <= 0 && (detachedFlag.get() || activeConnection == null))) {
+                throw UsbDetachedException("USB device detached ($STAGE_DEVICE_DETACHED) after $sent/$length bytes.")
             }
             if (written <= 0) {
                 throw IOException("bulkWrite failed (ret=$written) after $sent/$length bytes.")
@@ -745,28 +934,43 @@ class UsbTransport(
     ): ByteArray {
         require(length >= 0) { "length must be >= 0" }
         if (length == 0) return ByteArray(0)
-        val conn = activeConnection ?: throw IOException("USB not connected.")
-        val inEp = endpointIn ?: throw IOException("Bulk IN endpoint unavailable.")
+        if (detachedFlag.get()) {
+            throw UsbDetachedException("USB device detached ($STAGE_DEVICE_DETACHED) before read.")
+        }
+        val conn = activeConnection ?: throw UsbDetachedException("USB not connected.")
+        val inEp = endpointIn ?: throw UsbDetachedException("Bulk IN endpoint unavailable.")
         val result = ByteArray(length)
         val scratch = ByteArray(maxOf(inEp.maxPacketSize, minOf(length, 4096)))
         var readTotal = 0
         val deadline = System.currentTimeMillis() + timeoutMs
         while (readTotal < length) {
             token?.throwIfCancelled()
+            if (detachedFlag.get() || activeConnection == null) {
+                throw UsbDetachedException("USB device detached ($STAGE_DEVICE_DETACHED) during read ($readTotal/$length bytes).")
+            }
             val remainingMs = (deadline - System.currentTimeMillis()).toInt()
             if (remainingMs <= 0) {
                 throw IOException("bulkReadExact timeout ($readTotal/$length bytes received).")
             }
             val want = minOf(scratch.size, length - readTotal)
             val sliceTimeout = minOf(remainingMs, 250)
-            val got = ioLock.withLock {
-                conn.bulkTransfer(inEp, scratch, want, sliceTimeout)
+            activeTransferCount.incrementAndGet()
+            val got = try {
+                ioLock.withLock {
+                    if (detachedFlag.get() || activeConnection == null) {
+                        -2
+                    } else {
+                        conn.bulkTransfer(inEp, scratch, want, sliceTimeout)
+                    }
+                }
+            } finally {
+                activeTransferCount.decrementAndGet()
             }
             if (got > 0) {
                 System.arraycopy(scratch, 0, result, readTotal, got)
                 readTotal += got
-            } else if (got < 0 && activeConnection == null) {
-                throw IOException("USB disconnected during read.")
+            } else if (got == -2 || detachedFlag.get() || activeConnection == null) {
+                throw UsbDetachedException("USB device detached ($STAGE_DEVICE_DETACHED) during read.")
             }
         }
         return result
@@ -780,25 +984,40 @@ class UsbTransport(
         timeoutMs: Int = 5_000,
         token: CancellationToken? = null
     ): ByteArray {
-        val conn = activeConnection ?: throw IOException("USB not connected.")
-        val inEp = endpointIn ?: throw IOException("Bulk IN endpoint unavailable.")
+        if (detachedFlag.get()) {
+            throw UsbDetachedException("USB device detached ($STAGE_DEVICE_DETACHED) before packet read.")
+        }
+        val conn = activeConnection ?: throw UsbDetachedException("USB not connected.")
+        val inEp = endpointIn ?: throw UsbDetachedException("Bulk IN endpoint unavailable.")
         val buf = ByteArray(maxBytes)
         val deadline = System.currentTimeMillis() + timeoutMs
         while (true) {
             token?.throwIfCancelled()
+            if (detachedFlag.get() || activeConnection == null) {
+                throw UsbDetachedException("USB device detached ($STAGE_DEVICE_DETACHED) during packet read.")
+            }
             val remainingMs = (deadline - System.currentTimeMillis()).toInt()
             if (remainingMs <= 0) {
                 throw IOException("USB read packet timed out after ${timeoutMs}ms.")
             }
             val sliceTimeout = minOf(remainingMs, 250)
-            val got = ioLock.withLock {
-                conn.bulkTransfer(inEp, buf, buf.size, sliceTimeout)
+            activeTransferCount.incrementAndGet()
+            val got = try {
+                ioLock.withLock {
+                    if (detachedFlag.get() || activeConnection == null) {
+                        -2
+                    } else {
+                        conn.bulkTransfer(inEp, buf, buf.size, sliceTimeout)
+                    }
+                }
+            } finally {
+                activeTransferCount.decrementAndGet()
             }
             if (got > 0) {
                 return buf.copyOf(got)
             }
-            if (activeConnection == null) {
-                throw IOException("USB disconnected during packet read.")
+            if (got == -2 || detachedFlag.get() || activeConnection == null) {
+                throw UsbDetachedException("USB device detached ($STAGE_DEVICE_DETACHED) during packet read.")
             }
         }
     }
@@ -808,13 +1027,23 @@ class UsbTransport(
         maxPackets: Int = 8,
         token: CancellationToken? = null
     ): Int {
+        if (detachedFlag.get()) return 0
         val conn = activeConnection ?: return 0
         val inEp = endpointIn ?: return 0
         val buf = ByteArray(maxOf(inEp.maxPacketSize, 512))
         var drained = 0
         repeat(maxPackets) {
             token?.throwIfCancelled()
-            val got = ioLock.withLock { conn.bulkTransfer(inEp, buf, buf.size, timeoutMs) }
+            if (detachedFlag.get() || activeConnection == null) return drained
+            activeTransferCount.incrementAndGet()
+            val got = try {
+                ioLock.withLock {
+                    if (detachedFlag.get() || activeConnection == null) -1
+                    else conn.bulkTransfer(inEp, buf, buf.size, timeoutMs)
+                }
+            } finally {
+                activeTransferCount.decrementAndGet()
+            }
             if (got <= 0) return drained
             drained += got
         }

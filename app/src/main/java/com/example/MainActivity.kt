@@ -48,8 +48,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -58,12 +58,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.model.OperationState
 import com.example.ui.components.AuthRequiredDialog
 import com.example.ui.components.DaActionAuthDialog
 import com.example.ui.components.ModeBadge
@@ -82,12 +84,19 @@ import com.example.ui.viewmodel.ConnectionStepperMapper
 import com.example.ui.viewmodel.DaActionType
 import com.example.ui.viewmodel.MtkRescueViewModel
 
-private data class NavTab(
+private enum class AppNavTab(
     val labelRes: Int,
+    val titleRes: Int,
     val activeIcon: ImageVector,
     val inactiveIcon: ImageVector,
     val tag: String
-)
+) {
+    MONITOR(R.string.nav_monitor, R.string.title_usb_telemetry, Icons.Rounded.Monitor, Icons.Outlined.Monitor, "tab_monitor"),
+    DA_FILES(R.string.nav_da_payload, R.string.title_da_payload, Icons.Rounded.Memory, Icons.Outlined.Memory, "tab_da"),
+    FLASH(R.string.nav_fastboot, R.string.title_fastboot_flash, Icons.Rounded.Bolt, Icons.Outlined.Bolt, "tab_fastboot"),
+    TERMINAL(R.string.nav_terminal, R.string.title_terminal, Icons.Rounded.Terminal, Icons.Outlined.Terminal, "tab_terminal"),
+    LOGS(R.string.nav_logs, R.string.title_event_logs, Icons.Rounded.Description, Icons.Outlined.Description, "tab_logs")
+}
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MtkRescueViewModel by viewModels()
@@ -140,6 +149,11 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
+    override fun onDestroy() {
+        viewModel.onStop()
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -182,14 +196,8 @@ private fun MtkRescueApp(
     onExportLogs: () -> Unit
 ) {
     val sem = LocalTelemetryColors.current
-    val tabs = listOf(
-        NavTab(R.string.nav_monitor, Icons.Rounded.Monitor, Icons.Outlined.Monitor, "tab_monitor"),
-        NavTab(R.string.nav_da_payload, Icons.Rounded.Memory, Icons.Outlined.Memory, "tab_da"),
-        NavTab(R.string.nav_fastboot, Icons.Rounded.Bolt, Icons.Outlined.Bolt, "tab_fastboot"),
-        NavTab(R.string.nav_terminal, Icons.Rounded.Terminal, Icons.Outlined.Terminal, "tab_terminal"),
-        NavTab(R.string.nav_logs, Icons.Rounded.Description, Icons.Outlined.Description, "tab_logs")
-    )
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    val tabs = AppNavTab.entries
+    var selectedTab by rememberSaveable { mutableStateOf(AppNavTab.MONITOR) }
     var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
     var showDaInfoDialog by rememberSaveable { mutableStateOf(false) }
     var autoScrollLogs by rememberSaveable { mutableStateOf(true) }
@@ -219,6 +227,8 @@ private fun MtkRescueApp(
     val protectedModal by viewModel.protectedModal.collectAsStateWithLifecycle()
     val preFlashModal by viewModel.preFlashModal.collectAsStateWithLifecycle()
     val testModeEnabled by viewModel.testModeEnabled.collectAsStateWithLifecycle()
+    val autoHandshakeArmed by viewModel.autoHandshakeArmed.collectAsStateWithLifecycle()
+    val armedAttachCycle by viewModel.armedAttachCycle.collectAsStateWithLifecycle()
     val pastedLogInput by viewModel.pastedLogInput.collectAsStateWithLifecycle()
     val parsedLogResult by viewModel.parsedLogResult.collectAsStateWithLifecycle()
 
@@ -228,13 +238,15 @@ private fun MtkRescueApp(
     val daProtocolLabel = daInspection?.format?.label ?: "—"
     val storageLabel = scatterState.result?.identity?.storage?.takeIf { it != "Unknown" } ?: "—"
 
-    val titles = listOf(
-        stringResource(R.string.title_usb_telemetry),
-        stringResource(R.string.title_da_payload),
-        stringResource(R.string.title_fastboot_flash),
-        stringResource(R.string.title_terminal),
-        stringResource(R.string.title_event_logs)
-    )
+    // Keep screen awake strictly while an active USB download/flash coroutine is running.
+    val view = LocalView.current
+    val keepAwake = opState is OperationState.Running || autoHandshakeArmed
+    DisposableEffect(view, keepAwake) {
+        view.keepScreenOn = keepAwake
+        onDispose {
+            view.keepScreenOn = false
+        }
+    }
 
     val rootBackgroundModifier = if (useDynamicColor) {
         Modifier
@@ -257,7 +269,7 @@ private fun MtkRescueApp(
                     ),
                     title = {
                         Text(
-                            text = titles[selectedTab],
+                            text = stringResource(selectedTab.titleRes),
                             style = MaterialTheme.typography.titleLarge.copy(
                                 fontWeight = FontWeight.Bold
                             ),
@@ -274,7 +286,7 @@ private fun MtkRescueApp(
                         ) {
                             ModeBadge(mode = snapshot.mode, isConnected = snapshot.isConnected)
                             when (selectedTab) {
-                                1 -> {
+                                AppNavTab.DA_FILES -> {
                                     IconButton(
                                         onClick = { showDaInfoDialog = true },
                                         modifier = Modifier.testTag("open_da_info_button")
@@ -287,7 +299,7 @@ private fun MtkRescueApp(
                                         )
                                     }
                                 }
-                                4 -> {
+                                AppNavTab.LOGS -> {
                                     IconButton(
                                         onClick = { autoScrollLogs = !autoScrollLogs },
                                         modifier = Modifier.testTag("toggle_log_autoscroll_button")
@@ -341,12 +353,12 @@ private fun MtkRescueApp(
                         containerColor = sem.bottomBarBg,
                         tonalElevation = 0.dp
                     ) {
-                        tabs.forEachIndexed { index, tab ->
-                            val active = selectedTab == index
+                        tabs.forEach { tab ->
+                            val active = selectedTab == tab
                             val labelText = stringResource(tab.labelRes)
                             NavigationBarItem(
                                 selected = active,
-                                onClick = { selectedTab = index },
+                                onClick = { selectedTab = tab },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = sem.blue,
                                     selectedTextColor = sem.blue,
@@ -380,9 +392,9 @@ private fun MtkRescueApp(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                Crossfade(targetState = selectedTab, label = "tab_crossfade") { tabIndex ->
-                    when (tabIndex) {
-                        0 -> MonitorScreen(
+                Crossfade(targetState = selectedTab, label = "tab_crossfade") { tab ->
+                    when (tab) {
+                        AppNavTab.MONITOR -> MonitorScreen(
                             snapshot = snapshot,
                             telemetry = telemetry,
                             stepper = stepper,
@@ -393,6 +405,8 @@ private fun MtkRescueApp(
                             frozenTransferNote = lastTransferDetail,
                             testModeEnabled = testModeEnabled,
                             parsedLogResult = parsedLogResult,
+                            autoHandshakeArmed = autoHandshakeArmed,
+                            armedAttachCycle = armedAttachCycle,
                             onConnectHandshake = viewModel::connectAndHandshake,
                             onProbePreloader = viewModel::probePreloaderToFastboot,
                             onCancel = { viewModel.cancelActiveOperation(reason = "Cancelled from Monitor") },
@@ -400,7 +414,7 @@ private fun MtkRescueApp(
                             onRescan = viewModel::rescanUsb,
                             onDismissStatus = viewModel::dismissOperationError
                         )
-                        1 -> DaPayloadScreen(
+                        AppNavTab.DA_FILES -> DaPayloadScreen(
                             daInspection = daInspection,
                             daParams = daParams,
                             targetConfig = telemetry.targetConfig,
@@ -433,7 +447,7 @@ private fun MtkRescueApp(
                             onCancel = { viewModel.cancelActiveOperation(reason = "Cancelled from DA tab") },
                             onDismissStatus = viewModel::dismissOperationError
                         )
-                        2 -> FlashHubScreen(
+                        AppNavTab.FLASH -> FlashHubScreen(
                             fastbootState = fastbootState,
                             scatterState = scatterState,
                             bootControlState = bootControlState,
@@ -469,7 +483,7 @@ private fun MtkRescueApp(
                             onCancelOp = { viewModel.cancelActiveOperation(reason = "Cancelled from Flash tab") },
                             onDismissStatus = viewModel::dismissOperationError
                         )
-                        3 -> TerminalScreen(
+                        AppNavTab.TERMINAL -> TerminalScreen(
                             snapshot = snapshot,
                             lines = terminalLines,
                             history = terminalHistory,
@@ -479,7 +493,7 @@ private fun MtkRescueApp(
                             onCancelRunning = { viewModel.cancelActiveOperation(reason = "Cancelled from Terminal") },
                             onRescanUsb = viewModel::rescanUsb
                         )
-                        4 -> LogsScreen(
+                        AppNavTab.LOGS -> LogsScreen(
                             entries = logs,
                             attemptEntries = attemptLogs,
                             attemptSummary = attemptSummary,

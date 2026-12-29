@@ -2,7 +2,9 @@ package com.example.ui.viewmodel
 
 import android.app.Application
 import android.content.Context
+import android.hardware.usb.UsbDevice
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import com.example.core.fastboot.FastbootEngine
@@ -236,6 +238,16 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
     private val _testModeEnabled = MutableStateFlow(false)
     val testModeEnabled: StateFlow<Boolean> = _testModeEnabled.asStateFlow()
 
+    // Armed auto-handshake mode (pre-attach trigger for short Preloader/BROM windows)
+    private val _autoHandshakeArmed = MutableStateFlow(false)
+    val autoHandshakeArmed: StateFlow<Boolean> = _autoHandshakeArmed.asStateFlow()
+
+    private val _armedAttachCycle = MutableStateFlow(0)
+    val armedAttachCycle: StateFlow<Int> = _armedAttachCycle.asStateFlow()
+
+    private val _armedStatusText = MutableStateFlow("")
+    val armedStatusText: StateFlow<String> = _armedStatusText.asStateFlow()
+
     private val _pastedLogInput = MutableStateFlow("")
     val pastedLogInput: StateFlow<String> = _pastedLogInput.asStateFlow()
 
@@ -249,11 +261,38 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
     private var lastTotalBytes: Long = 0L
     private var userCancelledCurrentJob: Boolean = false
     private var scanLoopJob: Job? = null
+    private var armedTimeoutJob: Job? = null
+    private var armedPollJob: Job? = null
+    @Volatile
+    private var lastHandledAttachEpoch: Long = -1L
+    @Volatile
+    private var lastArmedDeviceName: String? = null
+    @Volatile
+    private var armedWaitingPermissionFor: String? = null
 
     init {
         logger.info("CORE", "MtkRescue telemetry console initialized.")
         logger.info("CORE", "ChipProfile loaded: MT6768/MT6769 (HW_CODE 0x0707, WDT 0x10007000, DA 0x201000).")
         logger.info("SAFE", "Data-Safe Guard active: userdata, metadata, preloader, md_udc, persist locked.")
+
+        usbTransport.onMtkDeviceAttached = { device, mode, attachMs, epoch ->
+            if (_autoHandshakeArmed.value) {
+                handleArmedMtkAttach(device, mode, attachMs, epoch)
+            }
+        }
+        usbTransport.onMtkPermissionGranted = { device, mode, attachMs ->
+            if (_autoHandshakeArmed.value) {
+                armedWaitingPermissionFor = null
+                logger.info(
+                    "ARM",
+                    "Permission granted for ${device.vendorId.toHex16()}:${device.productId.toHex16()} (${mode.label}) — launching open + 0xA0 on Dispatchers.IO"
+                )
+                launchArmedOpenAndHandshake(device, mode, attachMs)
+            }
+        }
+        usbTransport.onActiveDeviceDetached = { device, stage ->
+            handleDeviceDetachedEvent(device, stage)
+        }
     }
 
     fun onStart() {
@@ -275,6 +314,10 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        usbTransport.onMtkDeviceAttached = null
+        usbTransport.onMtkPermissionGranted = null
+        usbTransport.onActiveDeviceDetached = null
+        disarmAutoHandshake(logReason = null)
         cancelActiveOperation(stage = activeStage, reason = "ViewModel cleared", userInitiated = false)
         usbTransport.unregisterReceivers()
         usbTransport.disconnect("VIEWMODEL_CLEARED")
@@ -351,6 +394,9 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
         reason: String = "Operation cancelled by user",
         userInitiated: Boolean = true
     ) {
+        if (userInitiated && _autoHandshakeArmed.value) {
+            disarmAutoHandshake(logReason = null)
+        }
         val effectiveStage = if (stage.isBlank() || stage == "IDLE") "SESSION_IDLE" else stage
         val wasTransferring = lastTotalBytes > 0L
         val frozenNote = if (wasTransferring) {
@@ -468,6 +514,9 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 if (activeToken === token) {
+                    if (_operationState.value is OperationState.Running) {
+                        _operationState.value = OperationState.Idle
+                    }
                     activeToken = null
                     activeJob = null
                     lastSentBytes = 0L
@@ -502,16 +551,17 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
 
     // --- Monitor Actions ---
 
-    fun connectAndHandshake() {
-        launchUsbJob(stage = "PRELOADER_HANDSHAKE", label = "Connect & Handshake", closeOnSuccess = false) { token ->
-            if (!ensureConnected(token, "PRELOADER_HANDSHAKE")) return@launchUsbJob
-            val mode = usbTransport.currentMode
-            if (mode == DeviceMode.FASTBOOT || mode == DeviceMode.FASTBOOTD) {
-                activeStage = "FASTBOOT_GETVAR"
-                _operationState.value = OperationState.Running(
-                    stage = "FASTBOOT_GETVAR",
-                    label = "Querying Fastboot variables…"
-                )
+    /**
+     * Primary armed auto-handshake flow: tap BEFORE plugging in the phone.
+     * Fires immediately on ACTION_USB_DEVICE_ATTACHED or getDeviceList() detection for 0E8D:2000 / 0E8D:0003,
+     * staying armed across bootloop re-attachments until success, timeout, or user Stop/Cancel.
+     */
+    fun connectAndHandshake(armedTimeoutMs: Long = 60_000L) {
+        val snap = usbSnapshot.value
+        val existingMtk = usbTransport.findAttachedMtkDevice()
+        if (existingMtk == null && (snap.mode == DeviceMode.FASTBOOT || snap.mode == DeviceMode.FASTBOOTD)) {
+            launchUsbJob(stage = "FASTBOOT_GETVAR", label = "Read Fastboot variables", closeOnSuccess = false) { token ->
+                if (!ensureConnected(token, "FASTBOOT_GETVAR")) return@launchUsbJob
                 when (val vars = fastbootEngine.readStandardVars(token)) {
                     is FastbootEngine.FbResult.Ok -> {
                         updateFastbootVars(vars.value)
@@ -523,49 +573,271 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     is FastbootEngine.FbResult.Err -> handleMtkError(vars.error)
                 }
-                return@launchUsbJob
             }
+            return
+        }
 
-            activeStage = "PRELOADER_HANDSHAKE"
-            _operationState.value = OperationState.Running(
-                stage = "PRELOADER_HANDSHAKE",
-                label = "MediaTek sync handshake…"
-            )
-            when (val hs = mtkProtocol.handshake(token = token)) {
-                is MtkResult.Err -> {
-                    handleMtkError(hs.error)
-                    return@launchUsbJob
-                }
-                is MtkResult.Ok -> Unit
+        if (_autoHandshakeArmed.value) return
+        if (activeJob?.isActive == true) {
+            logger.warn("CORE", "Operation already running at stage $activeStage — cancel it first.")
+            return
+        }
+
+        logger.startAttempt("Wait & Auto-Handshake")
+        _autoHandshakeArmed.value = true
+        _armedAttachCycle.value = 0
+        _armedStatusText.value = "Waiting for 0E8D:2000 / 0E8D:0003…"
+        lastHandledAttachEpoch = -1L
+        lastArmedDeviceName = null
+        armedWaitingPermissionFor = null
+        userCancelledCurrentJob = false
+        _lastTransferDetail.value = null
+        _operationState.value = OperationState.Running(
+            stage = "ARMED_WAIT",
+            label = "Armed — plug in phone (0E8D:2000 / 0E8D:0003)"
+        )
+        logger.info("ARM", "Auto-handshake ARMED (window=${armedTimeoutMs / 1000}s). Waiting for 0E8D:2000 or 0E8D:0003…")
+
+        armedTimeoutJob?.cancel()
+        armedTimeoutJob = vmScope.launch {
+            delay(armedTimeoutMs)
+            if (_autoHandshakeArmed.value) {
+                val cycles = _armedAttachCycle.value
+                disarmAutoHandshake(logReason = "Armed wait window expired after ${armedTimeoutMs / 1000}s ($cycles attach cycle(s)).")
+                val err = MtkError.ProtocolError(
+                    atStage = "ARMED_WAIT",
+                    reason = "Timed out waiting for MediaTek handshake after ${armedTimeoutMs / 1000}s ($cycles attach cycle(s))."
+                )
+                handleMtkError(err)
             }
+        }
 
-            activeStage = "READ_TELEMETRY"
-            _operationState.value = OperationState.Running(
-                stage = "READ_TELEMETRY",
-                label = "Reading HW_CODE / TARGET_CONFIG…"
-            )
-            when (val tel = mtkProtocol.readTelemetry(token)) {
-                is MtkResult.Ok -> {
-                    _mtkTelemetry.value = tel.value.copy(isParsedFromText = false)
-                    tel.value.chipProfile?.let { profile ->
-                        _bromPayloadAddrHex.value = profile.bromPayloadAddr.toHex32()
-                        _daParams.update { it.copy(loadAddressHex = profile.daPayloadAddr.toHex32()) }
+        // Fast fallback poll in case a host ROM drops or delays ACTION_USB_DEVICE_ATTACHED
+        armedPollJob?.cancel()
+        armedPollJob = vmScope.launch(Dispatchers.IO) {
+            while (isActive && _autoHandshakeArmed.value) {
+                val dev = usbTransport.findAttachedMtkDevice()
+                if (dev != null && activeJob?.isActive != true && armedWaitingPermissionFor != dev.deviceName) {
+                    val mode = usbTransport.detectMode(dev)
+                    val attachMs = usbTransport.currentAttachElapsedMs.takeIf { it > 0L }
+                        ?: SystemClock.elapsedRealtime()
+                    if (lastArmedDeviceName != dev.deviceName) {
+                        handleArmedMtkAttach(dev, mode, attachMs, epoch = SystemClock.elapsedRealtimeNanos())
                     }
-                    val cfg = tel.value.targetConfig
-                    if (cfg != null && (cfg.slaEnabled || cfg.daaEnabled)) {
+                } else if (dev == null) {
+                    lastArmedDeviceName = null
+                    armedWaitingPermissionFor = null
+                }
+                delay(100L)
+            }
+        }
+
+        // Check right now if target is already plugged in
+        if (existingMtk != null) {
+            val mode = usbTransport.detectMode(existingMtk)
+            val attachMs = usbTransport.currentAttachElapsedMs.takeIf { it > 0L }
+                ?: SystemClock.elapsedRealtime()
+            vmScope.launch(Dispatchers.IO) {
+                handleArmedMtkAttach(existingMtk, mode, attachMs, epoch = SystemClock.elapsedRealtimeNanos())
+            }
+        }
+    }
+
+    private fun handleArmedMtkAttach(
+        device: UsbDevice,
+        mode: DeviceMode,
+        attachMs: Long,
+        epoch: Long
+    ) {
+        if (!_autoHandshakeArmed.value) return
+        if (epoch == lastHandledAttachEpoch) return
+        lastHandledAttachEpoch = epoch
+        lastArmedDeviceName = device.deviceName
+
+        // Cancel any previous cycle stuck on a dead handle without disarming
+        val prevJob = activeJob
+        if (prevJob?.isActive == true) {
+            activeToken?.cancel()
+            prevJob.cancel()
+        }
+
+        val cycle = _armedAttachCycle.value + 1
+        _armedAttachCycle.value = cycle
+        val vidPid = "${device.vendorId.toHex16()}:${device.productId.toHex16()}"
+        if (usbTransport.hasPermission(device)) {
+            armedWaitingPermissionFor = null
+            _armedStatusText.value = "Cycle #$cycle • Opening $vidPid (${mode.label})…"
+            logger.info("ARM", "Cycle #$cycle: $vidPid (${mode.label}) attached WITH permission — opening & sending 0xA0 immediately on Dispatchers.IO.")
+            launchArmedOpenAndHandshake(device, mode, attachMs)
+        } else {
+            armedWaitingPermissionFor = device.deviceName
+            _armedStatusText.value = "Cycle #$cycle • Requesting USB permission for $vidPid…"
+            logger.info("ARM", "Cycle #$cycle: $vidPid (${mode.label}) attached WITHOUT permission — requesting immediately.")
+            val requested = usbTransport.requestPermissionImmediate(device)
+            if (!requested) {
+                armedWaitingPermissionFor = null
+                logger.warn("ARM", "Cycle #$cycle: permission request could not be sent — staying armed for retry.")
+            }
+        }
+    }
+
+    private fun launchArmedOpenAndHandshake(
+        device: UsbDevice,
+        mode: DeviceMode,
+        attachMs: Long
+    ) {
+        val cycle = _armedAttachCycle.value.coerceAtLeast(1)
+        val token = CancellationToken()
+        activeToken = token
+        activeStage = "PRELOADER_HANDSHAKE"
+        _operationState.value = OperationState.Running(
+            stage = "PRELOADER_HANDSHAKE",
+            label = "Cycle #$cycle: Opening ${mode.label} & sending 0xA0…"
+        )
+
+        activeJob = vmScope.launch(Dispatchers.IO) {
+            var completedOk = false
+            try {
+                val openRes = usbTransport.openDeviceDirect(device, stage = "PRELOADER_HANDSHAKE")
+                when (openRes) {
+                    is UsbTransport.UsbOpenResult.Failed -> {
+                        if (!_autoHandshakeArmed.value || userCancelledCurrentJob) return@launch
                         logger.warn(
-                            "MTK",
-                            "Security active: SBC=${cfg.sbcEnabled}, SLA=${cfg.slaEnabled}, DAA=${cfg.daaEnabled}"
+                            "ARM",
+                            "Cycle #$cycle: open failed (${openRes.error.code}: ${openRes.error.detail}) — staying armed for next attach."
+                        )
+                        _armedStatusText.value = "Cycle #$cycle failed — waiting for re-attach…"
+                        _operationState.value = OperationState.Running(
+                            stage = "ARMED_WAIT",
+                            label = "Armed • waiting for re-attach (last cycle: ${openRes.error.code})"
+                        )
+                        return@launch
+                    }
+                    is UsbTransport.UsbOpenResult.Opened -> Unit
+                }
+
+                token.throwIfCancelled("Cancelled before handshake TX")
+                val hs = mtkProtocol.handshake(
+                    overallTimeoutMs = 5_000L,
+                    perByteTimeoutMs = 35,
+                    attachElapsedMs = attachMs,
+                    token = token
+                )
+                when (hs) {
+                    is MtkResult.Err -> {
+                        if (!_autoHandshakeArmed.value || userCancelledCurrentJob) return@launch
+                        if (hs.error is MtkError.UsbDisconnected) {
+                            logger.warn(
+                                "ARM",
+                                "Cycle #$cycle: detached (stage=${UsbTransport.STAGE_DEVICE_DETACHED}) — staying armed for next bootloop attach."
+                            )
+                            _armedStatusText.value = "Cycle #$cycle detached — waiting for re-attach…"
+                        } else {
+                            logger.warn(
+                                "ARM",
+                                "Cycle #$cycle: ${hs.error.code} (${hs.error.detail}) — staying armed for next attach."
+                            )
+                            _armedStatusText.value = "Cycle #$cycle retrying — waiting for re-attach…"
+                        }
+                        _operationState.value = OperationState.Running(
+                            stage = "ARMED_WAIT",
+                            label = "Armed • waiting for re-attach (cycle #$cycle: ${hs.error.code})"
+                        )
+                        return@launch
+                    }
+                    is MtkResult.Ok -> Unit
+                }
+
+                // Handshake succeeded! Disarm immediately and read full telemetry.
+                disarmAutoHandshake(logReason = null)
+                activeStage = "READ_TELEMETRY"
+                _operationState.value = OperationState.Running(
+                    stage = "READ_TELEMETRY",
+                    label = "Reading HW_CODE / TARGET_CONFIG…"
+                )
+                when (val tel = mtkProtocol.readTelemetry(token)) {
+                    is MtkResult.Ok -> {
+                        completedOk = true
+                        _mtkTelemetry.value = tel.value.copy(isParsedFromText = false)
+                        tel.value.chipProfile?.let { profile ->
+                            _bromPayloadAddrHex.value = profile.bromPayloadAddr.toHex32()
+                            _daParams.update { it.copy(loadAddressHex = profile.daPayloadAddr.toHex32()) }
+                        }
+                        val cfg = tel.value.targetConfig
+                        if (cfg != null && (cfg.slaEnabled || cfg.daaEnabled)) {
+                            logger.warn(
+                                "MTK",
+                                "Security active: SBC=${cfg.sbcEnabled}, SLA=${cfg.slaEnabled}, DAA=${cfg.daaEnabled}"
+                            )
+                        }
+                        recordSuccess(
+                            stage = "READ_TELEMETRY",
+                            title = "Handshake OK",
+                            message = "Handshake OK (cycle #$cycle) — HW_CODE=${tel.value.hwCode?.toHex16() ?: "N/A"}"
                         )
                     }
-                    recordSuccess(
-                        stage = "READ_TELEMETRY",
-                        title = "Handshake OK",
-                        message = "Handshake OK — HW_CODE=${tel.value.hwCode?.toHex16() ?: "N/A"}"
-                    )
+                    is MtkResult.Err -> handleMtkError(tel.error)
                 }
-                is MtkResult.Err -> handleMtkError(tel.error)
+            } catch (ce: CancellationException) {
+                // Cycle interrupted by re-attach or user cancel; only surface if not armed re-attach
+                if (userCancelledCurrentJob) {
+                    throw ce
+                }
+            } finally {
+                if (!completedOk) {
+                    withContext(NonCancellable) {
+                        val closeStage = if (usbTransport.isDetached) UsbTransport.STAGE_DEVICE_DETACHED else activeStage
+                        usbTransport.closeSessionSafely(closeStage)
+                    }
+                }
+                if (activeToken === token) {
+                    activeToken = null
+                    activeJob = null
+                    lastSentBytes = 0L
+                    lastTotalBytes = 0L
+                    if (!_autoHandshakeArmed.value && _operationState.value is OperationState.Running) {
+                        _operationState.value = OperationState.Idle
+                    }
+                }
             }
+        }
+    }
+
+    private fun handleDeviceDetachedEvent(device: UsbDevice, stage: String) {
+        lastArmedDeviceName = null
+        armedWaitingPermissionFor = null
+        val vidPid = "${device.vendorId.toHex16()}:${device.productId.toHex16()}"
+        if (_autoHandshakeArmed.value) {
+            val cycle = _armedAttachCycle.value
+            logger.warn(
+                "ARM",
+                "Device $vidPid detached (stage=$stage, cycle=#$cycle) — keeping auto-handshake armed for next attach."
+            )
+            _armedStatusText.value = "Detached ($stage) — waiting for next attach…"
+            _operationState.value = OperationState.Running(
+                stage = "ARMED_WAIT",
+                label = "Armed • waiting for re-attach (last: $stage)"
+            )
+        } else if (activeJob?.isActive == true) {
+            val err = MtkError.UsbDisconnected(
+                atStage = stage,
+                reason = "Target $vidPid disconnected ($stage)."
+            )
+            logger.warn("USB", err.detail, code = err.code)
+        }
+    }
+
+    private fun disarmAutoHandshake(logReason: String?) {
+        _autoHandshakeArmed.value = false
+        _armedStatusText.value = ""
+        armedWaitingPermissionFor = null
+        lastArmedDeviceName = null
+        armedTimeoutJob?.cancel()
+        armedTimeoutJob = null
+        armedPollJob?.cancel()
+        armedPollJob = null
+        if (!logReason.isNullOrBlank()) {
+            logger.info("ARM", logReason)
         }
     }
 
@@ -1259,6 +1531,10 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
             )
             return
         }
+        if (!part.isDownload) {
+            logger.warn("SCATTER", "Skipping '${part.name}': scatter marks is_download: false.")
+            return
+        }
         if (!part.isFound || part.exceedsSlot) {
             logger.warn("SCATTER", "Cannot select '${part.name}': image missing or exceeds slot size.")
             return
@@ -1275,11 +1551,11 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
 
     fun selectRecommendedScatter() {
         val recommended = _scatterState.value.allPartitions
-            .filter { p -> p.tier == SafetyTier.GREEN && p.isFound && p.fitsSlot && !FastbootEngine.isProtectedPartition(p.name) }
+            .filter { p -> p.isDownload && p.tier == SafetyTier.GREEN && p.isFound && p.fitsSlot && !FastbootEngine.isProtectedPartition(p.name) }
             .map { it.name }
             .toSet()
         _scatterState.update { it.copy(selectedPartitions = recommended) }
-        logger.info("SCATTER", "Selected ${recommended.size} GREEN rescue-safe partition(s) (YELLOW/RED excluded).")
+        logger.info("SCATTER", "Selected ${recommended.size} GREEN rescue-safe partition(s) (YELLOW/RED/non-download excluded).")
     }
 
     fun clearScatterSelection() {
@@ -1497,6 +1773,15 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 return
             }
+        }
+
+        // Explicitly reject ADB commands rather than forwarding or mocking output
+        if (lower == "adb" || lower.startsWith("adb ") || lower == "getprop" || lower.startsWith("getprop ")) {
+            appendTerminal(
+                TerminalLineKind.FAIL,
+                "Not supported over raw Fastboot — requires ADB transport."
+            )
+            return
         }
 
         // Normalize common host fastboot syntax into raw wire commands

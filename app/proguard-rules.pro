@@ -61,6 +61,15 @@
     @androidx.annotation.Keep *;
 }
 
+# Keep BroadcastReceiver subclasses (including anonymous USB receivers) for Android framework callbacks.
+-keep class * extends android.content.BroadcastReceiver { *; }
+
+# Keep JSON / firmware metadata data models against aggressive field/constructor shrinking.
+-keep class com.example.core.mtk.XFlashCommandMap { *; }
+-keep class com.example.core.mtk.ScatterFirmwareIdentity { *; }
+-keep class com.example.core.mtk.ScatterPartition { *; }
+-keep class com.example.core.mtk.ScatterParseResult { *; }
+
 # ------------------------------------------------------------------------------
 # 3. Kotlin Coroutines & AtomicUpdater Safety
 # ------------------------------------------------------------------------------

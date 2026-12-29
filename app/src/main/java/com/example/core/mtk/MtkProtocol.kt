@@ -1,5 +1,6 @@
 package com.example.core.mtk
 
+import android.os.SystemClock
 import com.example.core.log.EventLogger
 import com.example.core.model.CancellationToken
 import com.example.core.model.MtkError
@@ -7,6 +8,7 @@ import com.example.core.model.toHex16
 import com.example.core.model.toHex32
 import com.example.core.model.toHex8
 import com.example.core.model.toHexString
+import com.example.core.usb.UsbDetachedException
 import com.example.core.usb.UsbTransport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -137,13 +139,19 @@ class MtkProtocol(
 
     suspend fun handshake(
         overallTimeoutMs: Long = 5_000L,
-        perByteTimeoutMs: Int = 250,
+        perByteTimeoutMs: Int = 35,
+        attachElapsedMs: Long? = null,
         token: CancellationToken
     ): MtkResult<Unit> = withContext(Dispatchers.IO) {
         val stage = "PRELOADER_HANDSHAKE"
+        val effectiveAttachMs = attachElapsedMs ?: usb.currentAttachElapsedMs.takeIf { it > 0L }
+        val clampedByteTimeout = perByteTimeoutMs.coerceIn(20, 50)
+        var firstTxLogged = false
         try {
-            logger.info("MTK", "Starting BROM/Preloader sync handshake (timeout=${overallTimeoutMs}ms)…")
-            usb.drainRx(timeoutMs = 15, maxPackets = 8, token = token)
+            logger.info(
+                "MTK",
+                "Starting BROM/Preloader sync handshake (timeout=${overallTimeoutMs}ms, readByte=${clampedByteTimeout}ms, no pre-TX delay)…"
+            )
 
             val deadline = System.currentTimeMillis() + overallTimeoutMs
             var step = 0
@@ -152,16 +160,33 @@ class MtkProtocol(
 
             while (System.currentTimeMillis() < deadline) {
                 token.throwIfCancelled("Handshake cancelled by user")
+                if (usb.isDetached || !usb.isOpen) {
+                    val err = MtkError.UsbDisconnected(
+                        atStage = UsbTransport.STAGE_DEVICE_DETACHED,
+                        reason = "Device detached during Preloader handshake (attempt=$attempts)."
+                    )
+                    logger.warn("MTK", err.detail, code = err.code)
+                    return@withContext MtkResult.Err(err)
+                }
                 if (step == 0) attempts++
 
                 val tx = HANDSHAKE_TX[step]
                 val expected = HANDSHAKE_EXPECT[step]
                 val remainingMs = (deadline - System.currentTimeMillis()).toInt()
                 if (remainingMs <= 0) break
-                val ioTimeout = minOf(perByteTimeoutMs, remainingMs)
+                val ioTimeout = minOf(clampedByteTimeout, remainingMs)
 
                 try {
                     usb.writeByte(tx, timeoutMs = ioTimeout, token = token)
+                    if (!firstTxLogged && tx == 0xA0) {
+                        firstTxLogged = true
+                        val nowMs = SystemClock.elapsedRealtime()
+                        if (effectiveAttachMs != null && nowMs >= effectiveAttachMs) {
+                            logger.tx("MTK", "First 0xA0 TX sent (latency=${nowMs - effectiveAttachMs}ms from attach)")
+                        } else {
+                            logger.tx("MTK", "First 0xA0 TX sent (latency=N/A)")
+                        }
+                    }
                     val rx = usb.readByte(timeoutMs = ioTimeout, token = token)
                     if (rx == expected) {
                         step++
@@ -182,14 +207,21 @@ class MtkProtocol(
                             )
                         }
                         step = 0
-                        usb.drainRx(timeoutMs = 10, maxPackets = 4, token = token)
+                        usb.drainRx(timeoutMs = 10, maxPackets = 2, token = token)
                     }
                 } catch (ce: CancellationException) {
                     throw ce
+                } catch (de: UsbDetachedException) {
+                    val err = MtkError.UsbDisconnected(
+                        atStage = UsbTransport.STAGE_DEVICE_DETACHED,
+                        reason = de.message ?: "Device detached during handshake."
+                    )
+                    logger.warn("MTK", err.detail, code = err.code)
+                    return@withContext MtkResult.Err(err)
                 } catch (e: IOException) {
                     step = 0
-                    if (!usb.isOpen) throw e
-                    usb.drainRx(timeoutMs = 10, maxPackets = 4, token = token)
+                    if (usb.isDetached || !usb.isOpen) throw e
+                    usb.drainRx(timeoutMs = 10, maxPackets = 2, token = token)
                 }
             }
 
@@ -202,13 +234,27 @@ class MtkProtocol(
         } catch (ce: CancellationException) {
             logger.cancel("MTK", "Stage=$stage aborted: ${ce.message ?: "USER_CANCELLED"}")
             throw ce
+        } catch (de: UsbDetachedException) {
+            val err = MtkError.UsbDisconnected(
+                atStage = UsbTransport.STAGE_DEVICE_DETACHED,
+                reason = de.message ?: "Device detached during handshake."
+            )
+            logger.warn("MTK", err.detail, code = err.code)
+            MtkResult.Err(err)
         } catch (e: IOException) {
-            val err = if (!usb.isOpen) {
-                MtkError.UsbDisconnected(stage, e.message ?: "USB link dropped during handshake.")
+            val err = if (usb.isDetached || !usb.isOpen) {
+                MtkError.UsbDisconnected(
+                    atStage = if (usb.isDetached) UsbTransport.STAGE_DEVICE_DETACHED else stage,
+                    reason = e.message ?: "USB link dropped during handshake."
+                )
             } else {
                 MtkError.UsbIoError(stage, e.message ?: "USB I/O failure during handshake.")
             }
-            logger.error("MTK", err.detail, code = err.code)
+            if (err is MtkError.UsbDisconnected) {
+                logger.warn("MTK", err.detail, code = err.code)
+            } else {
+                logger.error("MTK", err.detail, code = err.code)
+            }
             MtkResult.Err(err)
         }
     }
@@ -262,13 +308,27 @@ class MtkProtocol(
             } catch (ce: CancellationException) {
                 logger.cancel("MTK", "Stage=$stage aborted: ${ce.message ?: "USER_CANCELLED"}")
                 throw ce
+            } catch (de: UsbDetachedException) {
+                val err = MtkError.UsbDisconnected(
+                    atStage = UsbTransport.STAGE_DEVICE_DETACHED,
+                    reason = de.message ?: "USB link detached during telemetry read."
+                )
+                logger.warn("MTK", err.detail, code = err.code)
+                MtkResult.Err(err)
             } catch (e: IOException) {
-                val err = if (!usb.isOpen) {
-                    MtkError.UsbDisconnected(stage, e.message ?: "USB link dropped during telemetry read.")
+                val err = if (usb.isDetached || !usb.isOpen) {
+                    MtkError.UsbDisconnected(
+                        atStage = if (usb.isDetached) UsbTransport.STAGE_DEVICE_DETACHED else stage,
+                        reason = e.message ?: "USB link dropped during telemetry read."
+                    )
                 } else {
                     MtkError.UsbIoError(stage, e.message ?: "USB I/O failure reading telemetry.")
                 }
-                logger.error("MTK", err.detail, code = err.code)
+                if (err is MtkError.UsbDisconnected) {
+                    logger.warn("MTK", err.detail, code = err.code)
+                } else {
+                    logger.error("MTK", err.detail, code = err.code)
+                }
                 MtkResult.Err(err)
             }
         }

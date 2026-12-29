@@ -78,6 +78,8 @@ fun MonitorScreen(
     frozenTransferNote: String?,
     testModeEnabled: Boolean,
     parsedLogResult: ParsedLogResult?,
+    autoHandshakeArmed: Boolean = false,
+    armedAttachCycle: Int = 0,
     onConnectHandshake: () -> Unit,
     onProbePreloader: () -> Unit,
     onCancel: () -> Unit,
@@ -87,16 +89,18 @@ fun MonitorScreen(
     modifier: Modifier = Modifier
 ) {
     val sem = LocalTelemetryColors.current
-    val isRunning = operationState is OperationState.Running
+    val isRunning = operationState is OperationState.Running || autoHandshakeArmed
     val isAttached = snapshot.mode != DeviceMode.DISCONNECTED
 
     val statusColor = when {
+        autoHandshakeArmed -> sem.warning
         snapshot.isConnected && snapshot.mode == DeviceMode.BROM -> sem.brom
         snapshot.isConnected -> sem.ok
         isAttached -> sem.warning
         else -> sem.mutedText
     }
     val statusContainer = when {
+        autoHandshakeArmed -> sem.warningContainer
         snapshot.isConnected && snapshot.mode == DeviceMode.BROM -> sem.bromContainer
         snapshot.isConnected -> sem.okContainer
         isAttached -> sem.warningContainer
@@ -152,11 +156,20 @@ fun MonitorScreen(
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         val headline = when {
+                            autoHandshakeArmed && isAttached -> "ARMED • ${snapshot.mode.label} DETECTED"
+                            autoHandshakeArmed -> "ARMED • WAITING FOR DEVICE"
                             snapshot.isConnected -> "CONNECTED • ${snapshot.mode.label} MODE"
                             isAttached -> "DETECTED • ${snapshot.mode.label} MODE"
                             else -> "DISCONNECTED"
                         }
                         val subline = when {
+                            autoHandshakeArmed -> {
+                                if (armedAttachCycle > 0) {
+                                    "Cycle #$armedAttachCycle • Auto-handshake active (0E8D:2000/0003)"
+                                } else {
+                                    "Plug in phone now • 0E8D:2000 / 0E8D:0003"
+                                }
+                            }
                             isAttached -> {
                                 val shortSpeed = when {
                                     snapshot.speedLabel.contains("480") -> "480 Mbps"
@@ -384,20 +397,23 @@ fun MonitorScreen(
                         )
                     }
                 } else {
-                    val connectEnabled = isAttached
+                    val primaryLabel = if (
+                        snapshot.mode == DeviceMode.FASTBOOT || snapshot.mode == DeviceMode.FASTBOOTD
+                    ) {
+                        "READ FASTBOOT VARS"
+                    } else {
+                        "WAIT & AUTO-HANDSHAKE"
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(52.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(
-                                if (connectEnabled) MtkAmberActionBrush
-                                else androidx.compose.ui.graphics.SolidColor(sem.slateButton)
-                            )
+                            .background(MtkAmberActionBrush)
                     ) {
                         Button(
                             onClick = onConnectHandshake,
-                            enabled = connectEnabled,
+                            enabled = true,
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Color.Transparent,
@@ -412,7 +428,7 @@ fun MonitorScreen(
                             Icon(Icons.Rounded.Handshake, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "CONNECT & HANDSHAKE",
+                                text = primaryLabel,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold
                             )

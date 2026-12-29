@@ -149,6 +149,7 @@ jobs:
             --stacktrace
 
       - name: Rename and verify APK/AAB artifacts
+        id: artifacts
         run: |
           mkdir -p dist
           DEBUG_APK=$(find app/build/outputs/apk/debug -name "*.apk" ! -name "*androidTest*" | head -n 1)
@@ -186,6 +187,7 @@ jobs:
             cp "$RELEASE_APK" "dist/MtkRescue-release-${{ steps.meta.outputs.sha }}.apk"
           fi
 
+          HAS_AAB=false
           if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
             AAB=$(find app/build/outputs/bundle/release -name "*.aab" | head -n 1)
             if [ -n "$AAB" ]; then
@@ -199,15 +201,33 @@ jobs:
                   -keypass "$KEY_PASSWORD" \
                   "$OUT_AAB" "$KEY_ALIAS"
               fi
+              HAS_AAB=true
             fi
           fi
+          echo "has_aab=$HAS_AAB" >> "$GITHUB_OUTPUT"
           ls -lh dist/
 
-      - name: Upload APK artifacts
+      - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mtkrescue-apks-${{ steps.meta.outputs.sha }}
-          path: dist/*
+          name: MtkRescue-debug-${{ steps.meta.outputs.sha }}
+          path: dist/MtkRescue-debug-${{ steps.meta.outputs.sha }}.apk
+          if-no-files-found: error
+
+      - name: Upload Release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MtkRescue-release-${{ steps.meta.outputs.sha }}
+          path: dist/MtkRescue-release-${{ steps.meta.outputs.sha }}.apk
+          if-no-files-found: error
+
+      - name: Upload Release AAB artifact (when signed)
+        if: steps.artifacts.outputs.has_aab == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: MtkRescue-release-aab-${{ steps.meta.outputs.sha }}
+          path: dist/MtkRescue-release-${{ steps.meta.outputs.sha }}.aab
+          if-no-files-found: error
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
