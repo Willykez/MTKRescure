@@ -236,7 +236,7 @@ fun FastbootScreen(
                             Text(".img", maxLines = 1)
                         }
                     }
-                    if (exceedsMaxDl && maxDl != null) {
+                    if (exceedsMaxDl) {
                         Text(
                             text = "Warning: exceeds max-download-size (${formatByteSize(maxDl)})",
                             style = MaterialTheme.typography.labelSmall,
