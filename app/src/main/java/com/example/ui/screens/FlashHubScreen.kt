@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -34,6 +36,7 @@ import com.example.core.model.ScatterFilter
 import com.example.core.model.ScatterFlashMode
 import com.example.ui.theme.LocalTelemetryColors
 import com.example.ui.viewmodel.FastbootUiState
+import com.example.ui.viewmodel.RomGsiUiState
 import com.example.ui.viewmodel.ScatterUiState
 
 @Composable
@@ -41,6 +44,7 @@ fun FlashHubScreen(
     fastbootState: FastbootUiState,
     scatterState: ScatterUiState,
     bootControlState: BootControlStatus,
+    romGsiState: RomGsiUiState,
     deviceMode: DeviceMode,
     isConnected: Boolean,
     operationState: OperationState,
@@ -71,56 +75,75 @@ fun FlashHubScreen(
     onScatterConfirmFlash: () -> Unit,
     onRefreshBootControl: () -> Unit,
     onSetSlotActive: (String) -> Unit,
+    onPickGsiImage: () -> Unit,
+    onClearGsiImage: () -> Unit,
+    onDecompressGsiGzip: () -> Unit,
+    onComputeGsiSha256: () -> Unit,
+    onGsiTargetSlotChange: (String) -> Unit,
+    onRunGsiPreflight: () -> Unit,
+    onPickRomVbmeta: () -> Unit,
+    onClearRomVbmeta: () -> Unit,
+    onToggleAvbVerity: (Boolean) -> Unit,
+    onToggleAvbVerification: (Boolean) -> Unit,
+    onRebootFastbootd: () -> Unit,
+    onAddOrUpdateLogicalAction: (String, Long, Boolean) -> Unit,
+    onRemoveLogicalAction: (String) -> Unit,
+    onOpenReviewGsiPlan: () -> Unit,
+    onPickRomFolder: () -> Unit,
+    onToggleRomFolderImage: (String) -> Unit,
+    onToggleUnlockRedFolder: (Boolean) -> Unit,
+    onOpenReviewRomFolderPlan: () -> Unit,
+    onPickRomZip: () -> Unit,
+    onExportDeviceVars: () -> Unit,
+    onSetReviewCleanFlash: (Boolean) -> Unit,
+    onExecuteReviewPlan: () -> Unit,
+    onDismissReviewPlan: () -> Unit,
+    onDismissExecutionCard: () -> Unit,
     onCancelOp: () -> Unit,
     onDismissStatus: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val sem = LocalTelemetryColors.current
-    var modeTab by rememberSaveable { mutableIntStateOf(0) } // 0=Single, 1=Scatter, 2=A/B Slots
+    var modeTab by rememberSaveable { mutableIntStateOf(0) } // 0=Single, 1=Scatter, 2=A/B, 3=ROM / GSI
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Segmented top switch: [ Single Image ] [ Scatter Tool ] [ A/B Slots ]
-        Surface(
+        // Horizontally scrollable mode chips so nothing clips even at 360dp
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 6.dp),
-            shape = RoundedCornerShape(12.dp),
-            color = sem.bottomBarBg,
-            border = BorderStroke(1.dp, sem.cardBorder)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                listOf("Single Image", "Scatter Tool", "A/B Slots").forEachIndexed { idx, label ->
-                    val active = modeTab == idx
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(42.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { modeTab = idx }
-                            .testTag("flash_mode_tab_$idx"),
-                        color = if (active) sem.blueContainer else Color.Transparent,
-                        border = if (active) BorderStroke(1.dp, sem.blue.copy(alpha = 0.7f)) else null,
-                        shape = RoundedCornerShape(8.dp)
+            listOf("Single", "Scatter", "A/B", "ROM / GSI").forEachIndexed { idx, label ->
+                val active = modeTab == idx
+                Surface(
+                    modifier = Modifier
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { modeTab = idx }
+                        .testTag("flash_mode_tab_$idx"),
+                    color = if (active) sem.blueContainer else sem.bottomBarBg,
+                    border = BorderStroke(
+                        1.dp,
+                        if (active) sem.blue.copy(alpha = 0.75f) else sem.cardBorder
+                    ),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(horizontal = 16.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                            modifier = Modifier.padding(horizontal = 4.dp)
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp),
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                color = if (active) sem.blue else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) sem.blue else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -170,7 +193,7 @@ fun FlashHubScreen(
                 onDismissStatus = onDismissStatus,
                 modifier = Modifier.weight(1f)
             )
-            else -> AbSlotsView(
+            2 -> AbSlotsView(
                 bootControl = bootControlState,
                 deviceMode = deviceMode,
                 operationState = operationState,
@@ -178,6 +201,38 @@ fun FlashHubScreen(
                 onSetSlotActive = onSetSlotActive,
                 onCancelOp = onCancelOp,
                 onDismissStatus = onDismissStatus,
+                modifier = Modifier.weight(1f)
+            )
+            else -> RomGsiScreen(
+                state = romGsiState,
+                deviceMode = deviceMode,
+                operationState = operationState,
+                hasFastbootVars = fastbootState.vars.isNotEmpty(),
+                onPickGsiImage = onPickGsiImage,
+                onClearGsiImage = onClearGsiImage,
+                onDecompressGsiGzip = onDecompressGsiGzip,
+                onComputeGsiSha256 = onComputeGsiSha256,
+                onTargetSlotChange = onGsiTargetSlotChange,
+                onRunPreflight = onRunGsiPreflight,
+                onPickVbmeta = onPickRomVbmeta,
+                onClearVbmeta = onClearRomVbmeta,
+                onToggleDisableVerity = onToggleAvbVerity,
+                onToggleDisableVerification = onToggleAvbVerification,
+                onRebootFastbootd = onRebootFastbootd,
+                onAddOrUpdateLogicalAction = onAddOrUpdateLogicalAction,
+                onRemoveLogicalAction = onRemoveLogicalAction,
+                onOpenReviewGsiPlan = onOpenReviewGsiPlan,
+                onPickRomFolder = onPickRomFolder,
+                onToggleRomFolderImage = onToggleRomFolderImage,
+                onToggleUnlockRedFolder = onToggleUnlockRedFolder,
+                onOpenReviewRomFolderPlan = onOpenReviewRomFolderPlan,
+                onPickRomZip = onPickRomZip,
+                onExportDeviceVars = onExportDeviceVars,
+                onSetReviewCleanFlash = onSetReviewCleanFlash,
+                onExecuteReviewPlan = onExecuteReviewPlan,
+                onDismissReviewPlan = onDismissReviewPlan,
+                onDismissExecutionCard = onDismissExecutionCard,
+                onCancelOp = onCancelOp,
                 modifier = Modifier.weight(1f)
             )
         }

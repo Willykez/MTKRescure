@@ -70,7 +70,7 @@ object FastbootCommandParser {
           clear               Clear terminal output
           help                Show this reference
 
-        Tip: Leading 'fastboot' is optional. Wrap paths with spaces in 'quotes'.
+        Tip: Leading 'fastboot' is optional. Oversized images auto-split via SparseSplitter when max-download-size is known.
     """.trimIndent()
 
     val COMPLETION_VOCABULARY: List<String> = listOf(

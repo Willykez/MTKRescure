@@ -180,6 +180,28 @@ class MainActivity : ComponentActivity() {
         uri?.let { viewModel.writeLogsToUri(it) }
     }
 
+    private val pickGsiLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { viewModel.onGsiImagePicked(it) }
+    }
+
+    private val pickRomVbmetaLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { viewModel.onRomVbmetaPicked(it) }
+    }
+
+    private val pickRomFolderLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        uri?.let { viewModel.onRomFolderTreePicked(it) }
+    }
+
+    private val pickRomZipLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { viewModel.onRomZipPicked(it) }
+    }
+
+    private val exportDeviceVarsLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        uri?.let { viewModel.writeDeviceVarsToUri(it) }
+    }
+
     override fun onStart() {
         super.onStart()
         viewModel.onStart()
@@ -237,6 +259,11 @@ class MainActivity : ComponentActivity() {
                     onPickImage = { pickImageLauncher.launch(arrayOf("*/*")) },
                     onPickScatterFolder = { pickScatterTreeLauncher.launch(null) },
                     onPickScatterFile = { pickScatterLauncher.launch(arrayOf("text/*", "application/xml", "*/*")) },
+                    onPickGsiSaf = { pickGsiLauncher.launch(arrayOf("*/*")) },
+                    onPickRomVbmetaSaf = { pickRomVbmetaLauncher.launch(arrayOf("*/*")) },
+                    onPickRomFolderSaf = { pickRomFolderLauncher.launch(null) },
+                    onPickRomZipSaf = { pickRomZipLauncher.launch(arrayOf("application/zip", "*/*")) },
+                    onExportDeviceVars = { exportDeviceVarsLauncher.launch("mtk_device_vars.txt") },
                     onPickTerminalSaf = { cb ->
                         pendingTerminalTokenCallback = cb
                         pickTerminalFileLauncher.launch(arrayOf("*/*"))
@@ -268,6 +295,11 @@ private fun MtkRescueApp(
     onPickImage: () -> Unit,
     onPickScatterFolder: () -> Unit,
     onPickScatterFile: () -> Unit,
+    onPickGsiSaf: () -> Unit,
+    onPickRomVbmetaSaf: () -> Unit,
+    onPickRomFolderSaf: () -> Unit,
+    onPickRomZipSaf: () -> Unit,
+    onExportDeviceVars: () -> Unit,
     onPickTerminalSaf: ((String?) -> Unit) -> Unit,
     onRequestAllFilesAccess: () -> Unit,
     onExportLogs: () -> Unit
@@ -315,11 +347,9 @@ private fun MtkRescueApp(
     val authPrompt by viewModel.authPrompt.collectAsStateWithLifecycle()
     val protectedModal by viewModel.protectedModal.collectAsStateWithLifecycle()
     val preFlashModal by viewModel.preFlashModal.collectAsStateWithLifecycle()
-    val testModeEnabled by viewModel.testModeEnabled.collectAsStateWithLifecycle()
+    val romGsiState by viewModel.romGsiState.collectAsStateWithLifecycle()
     val autoHandshakeArmed by viewModel.autoHandshakeArmed.collectAsStateWithLifecycle()
     val armedAttachCycle by viewModel.armedAttachCycle.collectAsStateWithLifecycle()
-    val pastedLogInput by viewModel.pastedLogInput.collectAsStateWithLifecycle()
-    val parsedLogResult by viewModel.parsedLogResult.collectAsStateWithLifecycle()
 
     val stepper = remember(snapshot, telemetry, opState, attemptSummary) {
         ConnectionStepperMapper.compute(snapshot, telemetry, opState, attemptSummary)
@@ -437,8 +467,7 @@ private fun MtkRescueApp(
                                     Icon(
                                         imageVector = Icons.Rounded.Settings,
                                         contentDescription = "Open Settings & Appearance",
-                                        tint = if (testModeEnabled) sem.warning
-                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -518,8 +547,6 @@ private fun MtkRescueApp(
                             operationState = opState,
                             attemptSummary = attemptSummary,
                             frozenTransferNote = lastTransferDetail,
-                            testModeEnabled = testModeEnabled,
-                            parsedLogResult = parsedLogResult,
                             autoHandshakeArmed = autoHandshakeArmed,
                             armedAttachCycle = armedAttachCycle,
                             onConnectHandshake = viewModel::connectAndHandshake,
@@ -566,6 +593,7 @@ private fun MtkRescueApp(
                             fastbootState = fastbootState,
                             scatterState = scatterState,
                             bootControlState = bootControlState,
+                            romGsiState = romGsiState,
                             deviceMode = snapshot.mode,
                             isConnected = snapshot.isConnected,
                             operationState = opState,
@@ -596,6 +624,30 @@ private fun MtkRescueApp(
                             onScatterConfirmFlash = viewModel::confirmScatterReviewAndFlash,
                             onRefreshBootControl = viewModel::refreshBootControl,
                             onSetSlotActive = viewModel::setSlotActive,
+                            onPickGsiImage = { viewModel.openFileBrowser(FileBrowserTarget.GSI_IMAGE) },
+                            onClearGsiImage = viewModel::clearGsiImage,
+                            onDecompressGsiGzip = viewModel::decompressGsiGzip,
+                            onComputeGsiSha256 = viewModel::computeGsiSha256,
+                            onGsiTargetSlotChange = viewModel::setGsiTargetSlot,
+                            onRunGsiPreflight = viewModel::runGsiPreflight,
+                            onPickRomVbmeta = { viewModel.openFileBrowser(FileBrowserTarget.ROM_VBMETA) },
+                            onClearRomVbmeta = viewModel::clearRomVbmeta,
+                            onToggleAvbVerity = viewModel::setAvbDisableVerity,
+                            onToggleAvbVerification = viewModel::setAvbDisableVerification,
+                            onRebootFastbootd = { viewModel.rebootFastboot("reboot-fastboot") },
+                            onAddOrUpdateLogicalAction = viewModel::addOrUpdateLogicalAction,
+                            onRemoveLogicalAction = viewModel::removeLogicalAction,
+                            onOpenReviewGsiPlan = viewModel::openReviewGsiPlan,
+                            onPickRomFolder = onPickRomFolderSaf,
+                            onToggleRomFolderImage = viewModel::toggleRomFolderImage,
+                            onToggleUnlockRedFolder = viewModel::setUnlockRedFolderImages,
+                            onOpenReviewRomFolderPlan = viewModel::openReviewRomFolderPlan,
+                            onPickRomZip = { viewModel.openFileBrowser(FileBrowserTarget.ROM_ZIP) },
+                            onExportDeviceVars = onExportDeviceVars,
+                            onSetReviewCleanFlash = viewModel::setReviewCleanFlash,
+                            onExecuteReviewPlan = viewModel::executeReviewPlan,
+                            onDismissReviewPlan = viewModel::dismissReviewPlan,
+                            onDismissExecutionCard = viewModel::dismissExecutionCard,
                             onCancelOp = { viewModel.cancelActiveOperation(reason = "Cancelled from Flash tab") },
                             onDismissStatus = viewModel::dismissOperationError
                         )
@@ -623,7 +675,6 @@ private fun MtkRescueApp(
                             attemptSummary = attemptSummary,
                             attemptHistory = attemptHistory,
                             frozenTransferNote = lastTransferDetail,
-                            testModeEnabled = testModeEnabled,
                             autoScrollEnabled = autoScrollLogs,
                             exportTextProvider = viewModel::exportFullLogText,
                             exportAttemptReportProvider = viewModel::exportAttemptReportText,
@@ -725,9 +776,6 @@ private fun MtkRescueApp(
             appearance = appearance,
             hasAllFilesAccess = hasAllFilesAccess,
             recentFilesCount = recentFiles.size,
-            testModeEnabled = testModeEnabled,
-            pastedLogInput = pastedLogInput,
-            parsedLogResult = parsedLogResult,
             onThemeModeChange = viewModel::setThemeMode,
             onDynamicColorChange = viewModel::setDynamicColor,
             onAccentPresetChange = viewModel::setAccentPreset,
@@ -741,10 +789,6 @@ private fun MtkRescueApp(
             onHandshakeTimeoutChange = viewModel::setHandshakeTimeout,
             onRequestAllFilesAccess = onRequestAllFilesAccess,
             onClearRecentFiles = viewModel::clearRecentFiles,
-            onToggleTestMode = viewModel::setTestModeEnabled,
-            onPastedLogChange = viewModel::updatePastedLogInput,
-            onLoadSampleLog = viewModel::loadSampleLogFormat,
-            onParseLog = viewModel::parsePastedLog,
             onResetAppearanceDefaults = viewModel::resetAppearanceDefaults,
             onClose = { showSettingsScreen = false }
         )
@@ -810,7 +854,11 @@ private fun MtkRescueApp(
         FileBrowserTarget.DA_BIN -> FileFilterKind.BIN
         FileBrowserTarget.AUTH_FILE -> FileFilterKind.AUTH
         FileBrowserTarget.SCATTER_FILE -> FileFilterKind.SCATTER
-        FileBrowserTarget.FLASH_IMAGE, FileBrowserTarget.TERMINAL -> FileFilterKind.IMG
+        FileBrowserTarget.FLASH_IMAGE,
+        FileBrowserTarget.TERMINAL,
+        FileBrowserTarget.GSI_IMAGE,
+        FileBrowserTarget.ROM_VBMETA -> FileFilterKind.IMG
+        FileBrowserTarget.ROM_ZIP,
         FileBrowserTarget.NONE -> FileFilterKind.ALL
     }
     val browserTitle = when (fileBrowserTarget) {
@@ -819,6 +867,9 @@ private fun MtkRescueApp(
         FileBrowserTarget.DA_BIN -> "Select Download Agent (.bin)"
         FileBrowserTarget.AUTH_FILE -> "Select Auth / Cert File"
         FileBrowserTarget.SCATTER_FILE -> "Select Scatter File"
+        FileBrowserTarget.GSI_IMAGE -> "Select GSI Image (.img / .img.gz)"
+        FileBrowserTarget.ROM_VBMETA -> "Select vbmeta.img"
+        FileBrowserTarget.ROM_ZIP -> "Select ROM Archive (.zip)"
         FileBrowserTarget.NONE -> "Select File"
     }
     InAppFileBrowserSheet(
@@ -838,6 +889,9 @@ private fun MtkRescueApp(
                 FileBrowserTarget.DA_BIN -> onPickDa()
                 FileBrowserTarget.AUTH_FILE -> onPickAuth()
                 FileBrowserTarget.SCATTER_FILE -> onPickScatterFile()
+                FileBrowserTarget.GSI_IMAGE -> onPickGsiSaf()
+                FileBrowserTarget.ROM_VBMETA -> onPickRomVbmetaSaf()
+                FileBrowserTarget.ROM_ZIP -> onPickRomZipSaf()
                 FileBrowserTarget.NONE -> Unit
             }
         },

@@ -6,7 +6,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -54,14 +53,11 @@ import com.example.core.model.toHex16
 import com.example.core.model.toHex32
 import com.example.core.mtk.ChipProfileRegistry
 import com.example.core.mtk.MtkDeviceTelemetry
-import com.example.core.mtk.ParsedLogResult
 import com.example.core.settings.VisualSkin
 import com.example.core.usb.UsbDeviceSnapshot
 import com.example.ui.components.ConnectionStepperCard
 import com.example.ui.components.FinalAttemptBanner
-import com.example.ui.components.OfflineTestBanner
 import com.example.ui.components.OperationStatusBanner
-import com.example.ui.components.ParsedLogPreviewCard
 import com.example.ui.components.TelemetryCard
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAppearanceTokens
@@ -78,8 +74,6 @@ fun MonitorScreen(
     operationState: OperationState,
     attemptSummary: AttemptSummary?,
     frozenTransferNote: String?,
-    testModeEnabled: Boolean,
-    parsedLogResult: ParsedLogResult?,
     autoHandshakeArmed: Boolean = false,
     armedAttachCycle: Int = 0,
     onConnectHandshake: () -> Unit,
@@ -114,23 +108,16 @@ fun MonitorScreen(
     val hGutter = tokens.horizontalGutterDp
     val vGap = tokens.sectionSpacingDp
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val isWide = maxWidth >= 600.dp
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = hGutter,
-                end = hGutter,
-                top = topBreath,
-                bottom = bottomPad
-            ),
-            verticalArrangement = Arrangement.spacedBy(vGap)
-        ) {
-        if (testModeEnabled) {
-            item {
-                OfflineTestBanner()
-            }
-        }
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = hGutter,
+            end = hGutter,
+            top = topBreath,
+            bottom = bottomPad
+        ),
+        verticalArrangement = Arrangement.spacedBy(vGap)
+    ) {
 
         // Connection Status Banner Card
         item {
@@ -241,33 +228,9 @@ fun MonitorScreen(
             }
         }
 
-        // 4-Step Connection Pipeline Stepper (adapts width naturally on wide screens)
+        // 4-Step Connection Pipeline Stepper
         item {
-            if (isWide) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(vGap),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        ConnectionStepperCard(stepper = stepper)
-                    }
-                    if (testModeEnabled && parsedLogResult != null) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            ParsedLogPreviewCard(result = parsedLogResult)
-                        }
-                    }
-                }
-            } else {
-                ConnectionStepperCard(stepper = stepper)
-            }
-        }
-
-        // Optional Offline Parsed Result (strictly labeled PARSED FROM TEXT)
-        if (!isWide && testModeEnabled && parsedLogResult != null) {
-            item {
-                ParsedLogPreviewCard(result = parsedLogResult)
-            }
+            ConnectionStepperCard(stepper = stepper)
         }
 
         // Expanded 2-Column Device Info Grid
@@ -534,7 +497,6 @@ fun MonitorScreen(
         }
 
         item { Spacer(modifier = Modifier.height(6.dp)) }
-        }
     }
 }
 

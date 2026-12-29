@@ -75,7 +75,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.core.mtk.ParsedLogResult
 import com.example.core.settings.AccentPreset
 import com.example.core.settings.AppAppearanceState
 import com.example.core.settings.CornerScale
@@ -88,8 +87,6 @@ import com.example.core.settings.VisualSkin
 import com.example.ui.components.MtkSectionHeader
 import com.example.ui.components.MtkStatusPill
 import com.example.ui.components.MtkSurfaceCard
-import com.example.ui.components.OfflineTestBanner
-import com.example.ui.components.ParsedLogPreviewCard
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalTelemetryColors
 import com.example.ui.theme.MtkThemeBackdrop
@@ -100,9 +97,6 @@ fun SettingsScreen(
     appearance: AppAppearanceState,
     hasAllFilesAccess: Boolean,
     recentFilesCount: Int,
-    testModeEnabled: Boolean,
-    pastedLogInput: String,
-    parsedLogResult: ParsedLogResult?,
     onThemeModeChange: (ThemeMode) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
     onAccentPresetChange: (AccentPreset) -> Unit,
@@ -116,10 +110,6 @@ fun SettingsScreen(
     onHandshakeTimeoutChange: (HandshakeTimeoutOption) -> Unit,
     onRequestAllFilesAccess: () -> Unit,
     onClearRecentFiles: () -> Unit,
-    onToggleTestMode: (Boolean) -> Unit,
-    onPastedLogChange: (String) -> Unit,
-    onLoadSampleLog: () -> Unit,
-    onParseLog: () -> Unit,
     onResetAppearanceDefaults: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier
@@ -619,103 +609,6 @@ fun SettingsScreen(
                                         color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                                     )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // === DIAGNOSTICS (OPT-IN, STRICTLY OFF BY DEFAULT) ===
-                MtkSectionHeader(
-                    title = "Diagnostics (Opt-in)",
-                    icon = Icons.Rounded.BugReport,
-                    accentColor = sem.warning
-                )
-
-                MtkSurfaceCard(
-                    containerColor = if (testModeEnabled) sem.warningContainer.copy(alpha = 0.4f) else null,
-                    borderColor = sem.warning.copy(alpha = if (testModeEnabled) 0.7f else 0.35f)
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                                Text(
-                                    text = "Test Mode: Parse Pasted Log",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (testModeEnabled) sem.warning else MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "OFF by default. Parses pasted USB text locally; never simulates real USB hardware.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = testModeEnabled,
-                                onCheckedChange = {
-                                    tick()
-                                    onToggleTestMode(it)
-                                },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = sem.warning
-                                ),
-                                modifier = Modifier.testTag("test_mode_switch")
-                            )
-                        }
-
-                        AnimatedVisibility(visible = testModeEnabled) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                OfflineTestBanner()
-                                OutlinedTextField(
-                                    value = pastedLogInput,
-                                    onValueChange = onPastedLogChange,
-                                    label = { Text("Paste real USB log text") },
-                                    placeholder = { Text("VID: 0E8D PID: 2000 HW_CODE: 0x0707 …") },
-                                    minLines = 3,
-                                    maxLines = 6,
-                                    textStyle = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = JetBrainsMonoFontFamily
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("pasted_log_input")
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedButton(
-                                        onClick = onLoadSampleLog,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(48.dp)
-                                            .testTag("load_sample_log_button")
-                                    ) {
-                                        Text("Sample Format", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    Button(
-                                        onClick = onParseLog,
-                                        enabled = pastedLogInput.isNotBlank(),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = sem.warning,
-                                            contentColor = Color(0xFF1A1200)
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(48.dp)
-                                            .testTag("parse_pasted_log_button")
-                                    ) {
-                                        Text("Parse Log", fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                                if (parsedLogResult != null) {
-                                    ParsedLogPreviewCard(result = parsedLogResult)
                                 }
                             }
                         }

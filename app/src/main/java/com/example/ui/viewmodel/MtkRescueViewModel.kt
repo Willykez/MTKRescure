@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
+import com.example.core.fastboot.AvbPatcher
 import com.example.core.fastboot.FastbootCommandParser
 import com.example.core.fastboot.FastbootEngine
 import com.example.core.fastboot.FastbootResponse
@@ -14,6 +15,12 @@ import com.example.core.fastboot.ParsedTerminalCommand
 import com.example.core.fastboot.SparseImageInfo
 import com.example.core.fastboot.SparseImageParser
 import com.example.core.fastboot.TransferProgress
+import com.example.core.rom.GsiRomAnalyzer
+import com.example.core.rom.InstallPlan
+import com.example.core.rom.InstallPlanEngine
+import com.example.core.rom.InstallStepAction
+import com.example.core.rom.InstallStepStatus
+import com.example.core.rom.LogicalPartitionResizeOption
 import com.example.core.log.EventLogger
 import com.example.core.model.AttachedTerminalFile
 import com.example.core.model.AttemptStatus
@@ -38,8 +45,6 @@ import com.example.core.mtk.DaInspector
 import com.example.core.mtk.MtkDeviceTelemetry
 import com.example.core.mtk.MtkProtocol
 import com.example.core.mtk.MtkResult
-import com.example.core.mtk.OfflineLogParser
-import com.example.core.mtk.ParsedLogResult
 import com.example.core.mtk.SafetyTier
 import com.example.core.mtk.ScatterParser
 import com.example.core.mtk.TargetConfig
@@ -56,10 +61,12 @@ import com.example.core.settings.NavBarStyle
 import com.example.core.settings.ThemeMode
 import com.example.core.settings.VisualSkin
 import com.example.core.storage.BrowserFileEntry
+import com.example.core.storage.CompressedFormat
 import com.example.core.storage.FileMagicKind
 import com.example.core.storage.MagicDetection
 import com.example.core.storage.RecentFileRecord
 import com.example.core.storage.StorageManagerHelper
+import com.example.core.storage.TempCacheManager
 import com.example.core.usb.UsbDeviceSnapshot
 import com.example.core.usb.UsbTransport
 import java.io.File
@@ -143,7 +150,10 @@ enum class FileBrowserTarget {
     FLASH_IMAGE,
     DA_BIN,
     AUTH_FILE,
-    SCATTER_FILE
+    SCATTER_FILE,
+    GSI_IMAGE,
+    ROM_VBMETA,
+    ROM_ZIP
 }
 
 data class VbmetaPatchModalState(
@@ -273,6 +283,9 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
     private val _bootControlState = MutableStateFlow(BootControlStatus())
     val bootControlState: StateFlow<BootControlStatus> = _bootControlState.asStateFlow()
 
+    private val _romGsiState = MutableStateFlow(RomGsiUiState())
+    val romGsiState: StateFlow<RomGsiUiState> = _romGsiState.asStateFlow()
+
     private var terminalLineSeq = 1L
     private val _terminalLines = MutableStateFlow(
         listOf(
@@ -301,10 +314,6 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
     private val _preFlashModal = MutableStateFlow<PreFlashConfirmModalState?>(null)
     val preFlashModal: StateFlow<PreFlashConfirmModalState?> = _preFlashModal.asStateFlow()
 
-    // Strictly opt-in, in-memory only (NOT persisted in SharedPreferences)
-    private val _testModeEnabled = MutableStateFlow(false)
-    val testModeEnabled: StateFlow<Boolean> = _testModeEnabled.asStateFlow()
-
     // Armed auto-handshake mode (pre-attach trigger for short Preloader/BROM windows)
     private val _autoHandshakeArmed = MutableStateFlow(false)
     val autoHandshakeArmed: StateFlow<Boolean> = _autoHandshakeArmed.asStateFlow()
@@ -314,12 +323,6 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _armedStatusText = MutableStateFlow("")
     val armedStatusText: StateFlow<String> = _armedStatusText.asStateFlow()
-
-    private val _pastedLogInput = MutableStateFlow("")
-    val pastedLogInput: StateFlow<String> = _pastedLogInput.asStateFlow()
-
-    private val _parsedLogResult = MutableStateFlow<ParsedLogResult?>(null)
-    val parsedLogResult: StateFlow<ParsedLogResult?> = _parsedLogResult.asStateFlow()
 
     private var activeJob: Job? = null
     private var activeToken: CancellationToken? = null
@@ -338,7 +341,11 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
     private var armedWaitingPermissionFor: String? = null
 
     init {
+        val cleaned = TempCacheManager.cleanupAll(app.applicationContext)
         logger.info("CORE", "MtkRescue telemetry console initialized.")
+        if (cleaned > 0) {
+            logger.info("CACHE", "Cleaned $cleaned stale temp file(s) from cacheDir/mtkrescue_tmp.")
+        }
         logger.info("CORE", "ChipProfile loaded: MT6768/MT6769 (HW_CODE 0x0707, WDT 0x10007000, DA 0x201000).")
         logger.info("SAFE", "Data-Safe Guard active: userdata, metadata, preloader, md_udc, persist locked.")
 
@@ -422,39 +429,6 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
         StorageManagerHelper.clearRecentFiles(getApplication())
         _recentFiles.value = emptyList()
         logger.info("STORAGE", "Cleared recent files history.")
-    }
-
-    // --- Offline Log Parser Test Mode (opt-in, in-memory only) ---
-
-    fun setTestModeEnabled(enabled: Boolean) {
-        _testModeEnabled.value = enabled
-        if (!enabled) {
-            _parsedLogResult.value = null
-            logger.info("TEST", "Offline Log Test Mode turned OFF.")
-        } else {
-            logger.warn("TEST", "OFFLINE LOG TEST MODE ENABLED — no real USB device is simulated.")
-        }
-    }
-
-    fun updatePastedLogInput(text: String) {
-        _pastedLogInput.value = text
-    }
-
-    fun loadSampleLogFormat() {
-        _pastedLogInput.value = OfflineLogParser.SAMPLE_LOG_FORMAT
-        logger.info("TEST", "Loaded sample @PLOG format into parser input.")
-    }
-
-    fun parsePastedLog() {
-        if (!_testModeEnabled.value) return
-        val result = OfflineLogParser.parse(_pastedLogInput.value)
-        _parsedLogResult.value = result
-        logger.info(
-            "TEST",
-            "Parsed ${result.matchedLines} line(s) from text [PARSED FROM TEXT]: " +
-                "mode=${result.detectedMode?.label ?: "—"} hw=${result.hwCode?.toHex16() ?: "—"} " +
-                "cfg=${result.targetConfig?.raw?.toHex32() ?: "—"}"
-        )
     }
 
     fun onUsbAttached(device: UsbDevice) {
@@ -1711,11 +1685,14 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
                 val size = part.localSizeBytes ?: continue
                 lastTotalBytes = size
                 lastSentBytes = 0L
-                val res = fastbootEngine.downloadAndFlash(
+                val maxDl = _fastbootState.value.maxDownloadSizeBytes ?: 0L
+                val res = fastbootEngine.downloadAndFlashSmart(
+                    context = getApplication(),
                     resolver = resolver,
                     imageUri = uri,
                     imageSize = size,
                     partition = part.name,
+                    maxDownloadSize = maxDl,
                     token = token
                 ) { p ->
                     lastSentBytes = p.sentBytes
@@ -1866,6 +1843,18 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
                 onScatterFilePicked(uri)
                 null
             }
+            FileBrowserTarget.GSI_IMAGE -> {
+                onGsiImagePicked(uri)
+                null
+            }
+            FileBrowserTarget.ROM_VBMETA -> {
+                onRomVbmetaPicked(uri)
+                null
+            }
+            FileBrowserTarget.ROM_ZIP -> {
+                onRomZipPicked(uri)
+                null
+            }
             FileBrowserTarget.NONE -> null
         }
     }
@@ -1903,6 +1892,18 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
             }
             FileBrowserTarget.SCATTER_FILE -> {
                 onScatterFilePicked(uri)
+                null
+            }
+            FileBrowserTarget.GSI_IMAGE -> {
+                onGsiImagePicked(uri)
+                null
+            }
+            FileBrowserTarget.ROM_VBMETA -> {
+                onRomVbmetaPicked(uri)
+                null
+            }
+            FileBrowserTarget.ROM_ZIP -> {
+                onRomZipPicked(uri)
                 null
             }
             FileBrowserTarget.NONE -> null
@@ -2542,12 +2543,15 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
             StorageManagerHelper.checkPartitionMagicWarning(partition, magic)?.let { warn ->
                 appendTerminal(TerminalLineKind.WARN, "WARN $warn")
             }
-            appendTerminal(TerminalLineKind.TX, "TX  download:${"%08x".format(image.size)} -> flash:$partition")
-            val res = fastbootEngine.downloadAndFlash(
+            val maxDl = _fastbootState.value.maxDownloadSizeBytes ?: 0L
+            appendTerminal(TerminalLineKind.TX, "TX  smart-flash -> $partition (${formatByteSize(image.size)})")
+            val res = fastbootEngine.downloadAndFlashSmart(
+                context = getApplication(),
                 resolver = getApplication<Application>().contentResolver,
                 imageUri = image.uri,
                 imageSize = image.size,
                 partition = partition,
+                maxDownloadSize = maxDl,
                 token = token
             ) { p ->
                 lastSentBytes = p.sentBytes
@@ -2566,8 +2570,10 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
             }
             when (res) {
                 is FastbootEngine.FbResult.Ok -> {
-                    appendTerminal(TerminalLineKind.OKAY, "OKAY Flashed '${image.name}' -> $partition.")
-                    recordSuccess("FASTBOOT_FLASH", "Flash Complete", "Flashed $partition (${formatByteSize(image.size)}) OK.")
+                    val chunks = res.value
+                    val note = if (chunks > 1) " ($chunks sparse chunks)" else ""
+                    appendTerminal(TerminalLineKind.OKAY, "OKAY Flashed '${image.name}' -> $partition$note.")
+                    recordSuccess("FASTBOOT_FLASH", "Flash Complete", "Flashed $partition (${formatByteSize(image.size)})$note OK.")
                 }
                 is FastbootEngine.FbResult.Err -> {
                     appendTerminal(TerminalLineKind.FAIL, "FAIL ${res.error.detail}")
@@ -2727,11 +2733,14 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
             if (!ensureConnected(token, "FASTBOOT_FLASH")) return@launchUsbJob
             lastTotalBytes = image.size
             lastSentBytes = 0L
-            val res = fastbootEngine.downloadAndFlash(
+            val maxDl = _fastbootState.value.maxDownloadSizeBytes ?: 0L
+            val res = fastbootEngine.downloadAndFlashSmart(
+                context = getApplication(),
                 resolver = getApplication<Application>().contentResolver,
                 imageUri = image.uri,
                 imageSize = image.size,
                 partition = partition,
+                maxDownloadSize = maxDl,
                 token = token
             ) { p ->
                 lastSentBytes = p.sentBytes
@@ -2746,11 +2755,15 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
             when (res) {
-                is FastbootEngine.FbResult.Ok -> recordSuccess(
-                    stage = "FASTBOOT_FLASH",
-                    title = "Flash Complete",
-                    message = "Flashed $partition (${formatByteSize(image.size)}) OK."
-                )
+                is FastbootEngine.FbResult.Ok -> {
+                    val chunks = res.value
+                    val note = if (chunks > 1) " ($chunks sparse chunks)" else ""
+                    recordSuccess(
+                        stage = "FASTBOOT_FLASH",
+                        title = "Flash Complete",
+                        message = "Flashed $partition (${formatByteSize(image.size)})$note OK."
+                    )
+                }
                 is FastbootEngine.FbResult.Err -> handleMtkError(res.error)
             }
         }
@@ -2815,8 +2828,682 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // --- ROM / GSI Installer Suite Actions ---
+
+    fun onGsiImagePicked(uri: Uri) {
+        val picked = queryFileMeta(uri) ?: return
+        val variant = GsiRomAnalyzer.decodeGsiFilename(picked.name)
+        _romGsiState.update {
+            it.copy(
+                gsiFile = picked,
+                gsiVariant = variant,
+                gsiSparseInfo = null,
+                gsiExpandedSizeBytes = if (variant.compressedFormat == CompressedFormat.NONE) picked.size else 0L,
+                gsiSha256 = null,
+                gsiDecompressedTempPath = null,
+                gsiDecompressStatus = null,
+                errorNote = null
+            )
+        }
+        logger.info("GSI", "Selected GSI: ${picked.name} (${formatByteSize(picked.size)}) [${variant.arch}, ${variant.partitionLayout}, ${variant.appsBundle}]")
+        if (variant.compressedFormat == CompressedFormat.NONE) {
+            vmScope.launch(Dispatchers.IO) {
+                val (sparse, _) = GsiRomAnalyzer.inspectImageFormatAndAvb(
+                    getApplication<Application>().contentResolver,
+                    picked.uri,
+                    picked.name,
+                    picked.size
+                )
+                val expanded = sparse?.expandedSize?.takeIf { it > 0L } ?: picked.size
+                _romGsiState.update { st ->
+                    if (st.gsiFile?.uri == picked.uri) {
+                        st.copy(gsiSparseInfo = sparse, gsiExpandedSizeBytes = expanded)
+                    } else st
+                }
+                logger.info("GSI", "Inspected GSI: format=${sparse?.format?.label ?: "RAW"} expanded=${formatByteSize(expanded)}")
+            }
+        }
+    }
+
+    fun clearGsiImage() {
+        _romGsiState.value.gsiDecompressedTempPath?.let { path ->
+            TempCacheManager.safeDelete(File(path))
+        }
+        _romGsiState.update {
+            it.copy(
+                gsiFile = null,
+                gsiVariant = null,
+                gsiSparseInfo = null,
+                gsiExpandedSizeBytes = 0L,
+                gsiSha256 = null,
+                gsiDecompressedTempPath = null,
+                gsiDecompressStatus = null,
+                errorNote = null
+            )
+        }
+    }
+
+    fun decompressGsiGzip() {
+        val current = _romGsiState.value.gsiFile ?: return
+        if (activeJob?.isActive == true) {
+            logger.warn("GSI", "Another operation is running — cancel it first.")
+            return
+        }
+        _romGsiState.update { it.copy(gsiDecompressing = true, gsiDecompressStatus = "Starting decompression…", errorNote = null) }
+        val token = CancellationToken()
+        activeToken = token
+        activeStage = "GSI_DECOMPRESS"
+        activeJob = vmScope.launch {
+            try {
+                val res = TempCacheManager.decompressGzipToTemp(
+                    context = getApplication(),
+                    resolver = getApplication<Application>().contentResolver,
+                    sourceUri = current.uri,
+                    sourceName = current.name,
+                    compressedSizeBytes = current.size,
+                    token = token
+                ) { prog ->
+                    _romGsiState.update { it.copy(gsiDecompressStatus = prog.status) }
+                }
+                res.fold(
+                    onSuccess = { outFile ->
+                        val outUri = Uri.fromFile(outFile)
+                        val variant = GsiRomAnalyzer.decodeGsiFilename(outFile.name)
+                        val (sparse, _) = withContext(Dispatchers.IO) {
+                            GsiRomAnalyzer.inspectImageFormatAndAvb(
+                                getApplication<Application>().contentResolver,
+                                outUri,
+                                outFile.name,
+                                outFile.length()
+                            )
+                        }
+                        val expanded = sparse?.expandedSize?.takeIf { it > 0L } ?: outFile.length()
+                        _romGsiState.update {
+                            it.copy(
+                                gsiFile = PickedFile(outUri, outFile.name, outFile.length()),
+                                gsiVariant = variant,
+                                gsiSparseInfo = sparse,
+                                gsiExpandedSizeBytes = expanded,
+                                gsiDecompressedTempPath = outFile.absolutePath,
+                                gsiDecompressing = false,
+                                gsiDecompressStatus = "Decompressed to cache (${formatByteSize(outFile.length())})",
+                                gsiSha256 = null
+                            )
+                        }
+                        logger.info("GSI", "Decompressed ${current.name} -> ${outFile.name} (${formatByteSize(outFile.length())})")
+                    },
+                    onFailure = { e ->
+                        _romGsiState.update {
+                            it.copy(
+                                gsiDecompressing = false,
+                                gsiDecompressStatus = null,
+                                errorNote = e.message ?: "Decompression failed."
+                            )
+                        }
+                        logger.error("GSI", "Decompress failed: ${e.message}")
+                    }
+                )
+            } catch (ce: CancellationException) {
+                _romGsiState.update { it.copy(gsiDecompressing = false, gsiDecompressStatus = "Cancelled") }
+                throw ce
+            } finally {
+                if (activeToken === token) {
+                    activeToken = null
+                    activeJob = null
+                }
+            }
+        }
+    }
+
+    fun computeGsiSha256() {
+        val file = _romGsiState.value.gsiFile ?: return
+        _romGsiState.update { it.copy(gsiHashing = true, gsiSha256 = null) }
+        vmScope.launch {
+            val res = TempCacheManager.computeSha256(getApplication<Application>().contentResolver, file.uri)
+            res.fold(
+                onSuccess = { hex ->
+                    _romGsiState.update { it.copy(gsiHashing = false, gsiSha256 = hex) }
+                    logger.info("GSI", "SHA-256(${file.name}) = $hex")
+                },
+                onFailure = { e ->
+                    _romGsiState.update { it.copy(gsiHashing = false, errorNote = "SHA-256 failed: ${e.message}") }
+                }
+            )
+        }
+    }
+
+    fun setGsiTargetSlot(slot: String) {
+        val clean = slot.trim().lowercase(Locale.US).removePrefix("_").takeIf { it == "a" || it == "b" } ?: "a"
+        _romGsiState.update { it.copy(targetSlot = clean) }
+    }
+
+    fun runGsiPreflight() {
+        val snap = usbSnapshot.value
+        if (snap.mode != DeviceMode.FASTBOOT && snap.mode != DeviceMode.FASTBOOTD) {
+            _romGsiState.update {
+                it.copy(
+                    preflight = it.preflight.copy(
+                        fitLevel = FitCheckLevel.BLOCKED,
+                        fitMessage = "Connect device in Fastboot or fastbootd mode (current: ${snap.mode.label})."
+                    )
+                )
+            }
+            return
+        }
+        val slot = _romGsiState.value.targetSlot
+        _romGsiState.update { it.copy(preflightRunning = true, errorNote = null) }
+        launchUsbJob(stage = "GSI_PREFLIGHT", label = "GSI Pre-Flight Check") { token ->
+            try {
+                if (!ensureConnected(token, "GSI_PREFLIGHT")) return@launchUsbJob
+                val vars = linkedMapOf<String, String>()
+                val keys = listOf(
+                    "product",
+                    "unlocked",
+                    "current-slot",
+                    "is-userspace",
+                    "max-download-size",
+                    "super-partition-name",
+                    "is-logical:system_$slot",
+                    "partition-size:system_$slot",
+                    "partition-size:product_$slot",
+                    "partition-size:vbmeta_$slot"
+                )
+                for (k in keys) {
+                    token.throwIfCancelled()
+                    when (val r = fastbootEngine.getVar(k, token)) {
+                        is FastbootEngine.FbResult.Ok -> if (r.value.isNotBlank()) vars[k] = r.value.trim()
+                        is FastbootEngine.FbResult.Err -> if (r.error is MtkError.UserCancelled) throw CancellationException(r.error.detail)
+                    }
+                }
+                val merged = _fastbootState.value.vars + vars
+                updateFastbootVars(merged)
+
+                val unlocked = vars["unlocked"] ?: "unknown"
+                val isUserspace = vars["is-userspace"].equals("yes", true) || vars["is-userspace"] == "true"
+                val maxDl = vars["max-download-size"]?.let { parseFlexibleLong(it) } ?: 0L
+                val isLogical = vars["is-logical:system_$slot"].equals("yes", true)
+                val sysSize = vars["partition-size:system_$slot"]?.let { parseFlexibleLong(it) } ?: 0L
+                val prodSize = vars["partition-size:product_$slot"]?.let { parseFlexibleLong(it) } ?: 0L
+                val vbSize = vars["partition-size:vbmeta_$slot"]?.let { parseFlexibleLong(it) } ?: 0L
+                val needed = maxOf(_romGsiState.value.gsiExpandedSizeBytes, _romGsiState.value.gsiFile?.size ?: 0L)
+                val shortfall = if (sysSize > 0L && needed > sysSize) needed - sysSize else 0L
+
+                val (fitLevel, fitMsg, needsResize) = when {
+                    unlocked.equals("no", true) -> Triple(
+                        FitCheckLevel.BLOCKED,
+                        "Bootloader is LOCKED (unlocked=no). Unlock before flashing unsigned GSI.",
+                        false
+                    )
+                    needed <= 0L -> Triple(
+                        FitCheckLevel.UNKNOWN,
+                        "Device queried OK. Select a GSI image to compare partition size.",
+                        false
+                    )
+                    sysSize > 0L && needed <= sysSize -> Triple(
+                        FitCheckLevel.FITS_DIRECT,
+                        "GSI (${formatByteSize(needed)}) fits inside system_$slot (${formatByteSize(sysSize)}).",
+                        false
+                    )
+                    sysSize > 0L && needed > sysSize -> Triple(
+                        FitCheckLevel.NEEDS_RESIZE,
+                        "GSI needs +${formatByteSize(shortfall)} more than system_$slot (${formatByteSize(sysSize)}). Resize in fastbootd.",
+                        true
+                    )
+                    else -> Triple(
+                        FitCheckLevel.UNKNOWN,
+                        "Could not read partition-size:system_$slot (try switching to fastbootd).",
+                        false
+                    )
+                }
+
+                _romGsiState.update { st ->
+                    val autoSlot = vars["current-slot"]?.trim()?.removePrefix("_")?.lowercase(Locale.US)
+                    st.copy(
+                        targetSlot = if (autoSlot == "a" || autoSlot == "b") autoSlot else st.targetSlot,
+                        preflightRunning = false,
+                        preflight = GsiPreflightInfo(
+                            checkedAtText = logger.nowTimeText(),
+                            product = vars["product"] ?: "—",
+                            unlocked = unlocked,
+                            currentSlot = vars["current-slot"] ?: "—",
+                            isUserspace = isUserspace,
+                            maxDownloadSizeBytes = maxDl,
+                            superPartitionName = vars["super-partition-name"] ?: "super",
+                            isSystemLogical = isLogical,
+                            systemPartitionSizeBytes = sysSize,
+                            productPartitionSizeBytes = prodSize,
+                            vbmetaPartitionSizeBytes = vbSize,
+                            fitLevel = fitLevel,
+                            fitMessage = fitMsg,
+                            needsLogicalResize = needsResize,
+                            shortfallBytes = shortfall
+                        )
+                    )
+                }
+                recordSuccess("GSI_PREFLIGHT", "Pre-Flight Complete", fitMsg)
+            } finally {
+                _romGsiState.update { it.copy(preflightRunning = false) }
+            }
+        }
+    }
+
+    fun onRomVbmetaPicked(uri: Uri) {
+        val picked = queryFileMeta(uri) ?: return
+        _romGsiState.update { it.copy(vbmetaFile = picked, vbmetaAvbInfo = null) }
+        vmScope.launch(Dispatchers.IO) {
+            val info = AvbPatcher.inspect(getApplication<Application>().contentResolver, picked.uri).getOrNull()
+            _romGsiState.update { it.copy(vbmetaAvbInfo = info) }
+            logger.info("AVB", "Inspected ${picked.name}: ${info?.note ?: "unreadable"}")
+        }
+    }
+
+    fun clearRomVbmeta() {
+        _romGsiState.update { it.copy(vbmetaFile = null, vbmetaAvbInfo = null) }
+    }
+
+    fun setAvbDisableVerity(enabled: Boolean) {
+        _romGsiState.update { it.copy(disableVerity = enabled) }
+    }
+
+    fun setAvbDisableVerification(enabled: Boolean) {
+        _romGsiState.update { it.copy(disableVerification = enabled) }
+    }
+
+    fun addOrUpdateLogicalAction(name: String, sizeBytes: Long, deleteInstead: Boolean) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        _romGsiState.update { st ->
+            val filtered = st.logicalActions.filterNot { it.name.equals(clean, ignoreCase = true) }
+            st.copy(logicalActions = filtered + LogicalPartitionResizeOption(clean, sizeBytes, deleteInstead))
+        }
+    }
+
+    fun removeLogicalAction(name: String) {
+        _romGsiState.update { st ->
+            st.copy(logicalActions = st.logicalActions.filterNot { it.name.equals(name, ignoreCase = true) })
+        }
+    }
+
+    fun setGsiCleanFlashWipe(cleanFlash: Boolean) {
+        _romGsiState.update { it.copy(cleanFlashWipe = cleanFlash) }
+    }
+
+    fun openReviewGsiPlan() {
+        val st = _romGsiState.value
+        val gsi = st.gsiFile ?: return
+        val maxDl = st.preflight.maxDownloadSizeBytes.takeIf { it > 0L }
+            ?: _fastbootState.value.maxDownloadSizeBytes
+            ?: 0L
+        val plan = InstallPlanEngine.buildGsiPlan(
+            gsiUri = gsi.uri,
+            gsiName = gsi.name,
+            gsiFileSize = gsi.size,
+            gsiExpandedSize = maxOf(st.gsiExpandedSizeBytes, gsi.size),
+            targetSlot = st.targetSlot,
+            maxDownloadSize = maxDl,
+            isUserspaceFastbootd = st.preflight.isUserspace || usbSnapshot.value.mode == DeviceMode.FASTBOOTD,
+            needsLogicalResize = st.preflight.needsLogicalResize,
+            vbmetaSourceUri = st.vbmetaFile?.uri,
+            vbmetaSourceName = st.vbmetaFile?.name,
+            vbmetaSourceSize = st.vbmetaFile?.size ?: 0L,
+            disableVerity = st.disableVerity,
+            disableVerification = st.disableVerification,
+            logicalActions = st.logicalActions,
+            cleanFlashWipe = st.cleanFlashWipe
+        )
+        _romGsiState.update { it.copy(reviewPlan = plan, errorNote = null) }
+    }
+
+    fun onRomFolderTreePicked(treeUri: Uri) {
+        try {
+            getApplication<Application>().contentResolver.takePersistableUriPermission(
+                treeUri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        } catch (_: SecurityException) {
+            // Session-scoped permission remains active
+        }
+        _romGsiState.update { it.copy(romFolderLoading = true, errorNote = null) }
+        vmScope.launch(Dispatchers.IO) {
+            val res = GsiRomAnalyzer.inspectFastbootFolderFromTree(getApplication(), treeUri)
+            res.fold(
+                onSuccess = { insp ->
+                    val defaults = insp.images.filter { it.selectedByDefault }.map { it.name }.toSet()
+                    _romGsiState.update {
+                        it.copy(
+                            romFolderLoading = false,
+                            romFolderInspection = insp,
+                            romFolderSelectedNames = defaults
+                        )
+                    }
+                    logger.info("ROM", "Scanned folder '${insp.folderName}': ${insp.images.size} image(s), ${defaults.size} pre-selected.")
+                },
+                onFailure = { e ->
+                    _romGsiState.update { it.copy(romFolderLoading = false, errorNote = e.message) }
+                    logger.error("ROM", "Folder scan failed: ${e.message}")
+                }
+            )
+        }
+    }
+
+    fun toggleRomFolderImage(name: String) {
+        val st = _romGsiState.value
+        val item = st.romFolderInspection?.images?.firstOrNull { it.name == name } ?: return
+        if (item.safetyTier == SafetyTier.RED && !st.unlockRedFolderImages) return
+        _romGsiState.update {
+            val next = if (name in it.romFolderSelectedNames) it.romFolderSelectedNames - name else it.romFolderSelectedNames + name
+            it.copy(romFolderSelectedNames = next)
+        }
+    }
+
+    fun setUnlockRedFolderImages(unlocked: Boolean) {
+        _romGsiState.update { st ->
+            val filtered = if (!unlocked && st.romFolderInspection != null) {
+                val redNames = st.romFolderInspection.images.filter { it.safetyTier == SafetyTier.RED }.map { it.name }.toSet()
+                st.romFolderSelectedNames - redNames
+            } else st.romFolderSelectedNames
+            st.copy(unlockRedFolderImages = unlocked, romFolderSelectedNames = filtered)
+        }
+    }
+
+    fun openReviewRomFolderPlan() {
+        val st = _romGsiState.value
+        val insp = st.romFolderInspection ?: return
+        val selected = insp.images.filter { it.name in st.romFolderSelectedNames }
+        if (selected.isEmpty()) return
+        val maxDl = st.preflight.maxDownloadSizeBytes.takeIf { it > 0L }
+            ?: _fastbootState.value.maxDownloadSizeBytes
+            ?: 0L
+        val plan = InstallPlanEngine.buildRomFolderPlan(
+            folderName = insp.folderName,
+            selectedImages = selected,
+            targetSlot = st.targetSlot,
+            maxDownloadSize = maxDl,
+            cleanFlashWipe = st.cleanFlashWipe
+        )
+        _romGsiState.update { it.copy(reviewPlan = plan, errorNote = null) }
+    }
+
+    fun onRomZipPicked(uri: Uri) {
+        val picked = queryFileMeta(uri) ?: return
+        _romGsiState.update { it.copy(romZipLoading = true, romZipInspection = null, errorNote = null) }
+        val connectedProduct = _fastbootState.value.vars["product"]
+        vmScope.launch(Dispatchers.IO) {
+            val res = GsiRomAnalyzer.inspectRomZip(
+                resolver = getApplication<Application>().contentResolver,
+                uri = picked.uri,
+                fileName = picked.name,
+                fileSizeBytes = picked.size,
+                connectedProduct = connectedProduct
+            )
+            res.fold(
+                onSuccess = { insp ->
+                    _romGsiState.update { it.copy(romZipLoading = false, romZipInspection = insp) }
+                    logger.info("ROM", "ZIP inspected: ${insp.fileName} -> ${insp.zipType.label}")
+                },
+                onFailure = { e ->
+                    _romGsiState.update { it.copy(romZipLoading = false, errorNote = "ZIP inspect failed: ${e.message}") }
+                }
+            )
+        }
+    }
+
+    fun setReviewCleanFlash(cleanFlash: Boolean) {
+        _romGsiState.update { st ->
+            val current = st.reviewPlan ?: return@update st.copy(cleanFlashWipe = cleanFlash)
+            val updated = if (current.title.startsWith("GSI Install Plan") && st.gsiFile != null) {
+                val maxDl = current.maxDownloadSizeBytes
+                InstallPlanEngine.buildGsiPlan(
+                    gsiUri = st.gsiFile.uri,
+                    gsiName = st.gsiFile.name,
+                    gsiFileSize = st.gsiFile.size,
+                    gsiExpandedSize = maxOf(st.gsiExpandedSizeBytes, st.gsiFile.size),
+                    targetSlot = st.targetSlot,
+                    maxDownloadSize = maxDl,
+                    isUserspaceFastbootd = st.preflight.isUserspace || usbSnapshot.value.mode == DeviceMode.FASTBOOTD,
+                    needsLogicalResize = st.preflight.needsLogicalResize,
+                    vbmetaSourceUri = st.vbmetaFile?.uri,
+                    vbmetaSourceName = st.vbmetaFile?.name,
+                    vbmetaSourceSize = st.vbmetaFile?.size ?: 0L,
+                    disableVerity = st.disableVerity,
+                    disableVerification = st.disableVerification,
+                    logicalActions = st.logicalActions,
+                    cleanFlashWipe = cleanFlash
+                )
+            } else if (st.romFolderInspection != null) {
+                val selected = st.romFolderInspection.images.filter { it.name in st.romFolderSelectedNames }
+                InstallPlanEngine.buildRomFolderPlan(
+                    folderName = st.romFolderInspection.folderName,
+                    selectedImages = selected,
+                    targetSlot = st.targetSlot,
+                    maxDownloadSize = current.maxDownloadSizeBytes,
+                    cleanFlashWipe = cleanFlash
+                )
+            } else current
+            st.copy(cleanFlashWipe = cleanFlash, reviewPlan = updated)
+        }
+    }
+
+    fun dismissReviewPlan() {
+        _romGsiState.update { it.copy(reviewPlan = null) }
+    }
+
+    fun dismissExecutionCard() {
+        _romGsiState.update { it.copy(executingPlan = null, activePlanProgress = null) }
+    }
+
+    private fun updateExecutingStep(stepId: String, status: InstallStepStatus, detail: String? = null) {
+        _romGsiState.update { st ->
+            val plan = st.executingPlan ?: return@update st
+            val nextSteps = plan.steps.map { s ->
+                if (s.id == stepId) s.copy(status = status, statusDetail = detail ?: s.statusDetail) else s
+            }
+            st.copy(executingPlan = plan.copy(steps = nextSteps))
+        }
+    }
+
+    fun executeReviewPlan() {
+        val plan = _romGsiState.value.reviewPlan ?: return
+        _romGsiState.update { it.copy(reviewPlan = null, executingPlan = plan, activePlanProgress = null, errorNote = null) }
+
+        val snap = usbSnapshot.value
+        if (snap.mode != DeviceMode.FASTBOOT && snap.mode != DeviceMode.FASTBOOTD) {
+            val err = MtkError.FastbootProtocolError(
+                command = "install_plan",
+                deviceMessage = "Device must be connected in Fastboot or fastbootd mode (current: ${snap.mode.label}).",
+                atStage = "ROM_GSI_PLAN"
+            )
+            handleMtkError(err)
+            plan.steps.firstOrNull()?.let { updateExecutingStep(it.id, InstallStepStatus.FAILED, err.detail) }
+            return
+        }
+
+        launchUsbJob(stage = "ROM_GSI_PLAN", label = plan.title) { token ->
+            val appCtx = getApplication<Application>()
+            val resolver = appCtx.contentResolver
+            if (!ensureConnected(token, "ROM_GSI_PLAN")) return@launchUsbJob
+
+            for (step in plan.steps) {
+                token.throwIfCancelled("Cancelled before step '${step.title}'")
+                updateExecutingStep(step.id, InstallStepStatus.RUNNING)
+
+                when (val act = step.action) {
+                    is InstallStepAction.PreflightCheck -> {
+                        val unlocked = fastbootEngine.getVar("unlocked", token)
+                        if (unlocked is FastbootEngine.FbResult.Ok && unlocked.value.equals("no", true)) {
+                            val err = MtkError.FastbootProtocolError("unlocked", "Bootloader is locked (unlocked=no).", "ROM_GSI_PLAN")
+                            updateExecutingStep(step.id, InstallStepStatus.FAILED, err.detail)
+                            handleMtkError(err)
+                            return@launchUsbJob
+                        }
+                        updateExecutingStep(step.id, InstallStepStatus.DONE, "Bootloader unlocked & USB ready.")
+                    }
+
+                    is InstallStepAction.PatchVbmeta -> {
+                        val patchRes = withContext(Dispatchers.IO) {
+                            AvbPatcher.createPatchedTempCopy(
+                                context = appCtx,
+                                resolver = resolver,
+                                sourceUri = act.sourceUri,
+                                sourceFileName = act.sourceName,
+                                sourceSizeBytes = act.sourceSizeBytes,
+                                disableVerity = act.disableVerity,
+                                disableVerification = act.disableVerification
+                            )
+                        }
+                        val patched = patchRes.getOrElse { e ->
+                            val err = MtkError.InvalidImageOrSparse(e.message ?: "Failed patching vbmeta copy.", "AVB_PATCH")
+                            updateExecutingStep(step.id, InstallStepStatus.FAILED, err.detail)
+                            handleMtkError(err)
+                            return@launchUsbJob
+                        }
+                        try {
+                            val fl = fastbootEngine.downloadAndFlashSmart(
+                                context = appCtx,
+                                resolver = resolver,
+                                imageUri = Uri.fromFile(patched.patchedFile),
+                                imageSize = patched.sizeBytes,
+                                partition = act.targetPartition,
+                                maxDownloadSize = plan.maxDownloadSizeBytes,
+                                token = token
+                            ) { p ->
+                                _romGsiState.update { it.copy(activePlanProgress = p) }
+                            }
+                            if (fl is FastbootEngine.FbResult.Err) {
+                                updateExecutingStep(step.id, InstallStepStatus.FAILED, fl.error.detail)
+                                handleMtkError(fl.error)
+                                return@launchUsbJob
+                            }
+                            updateExecutingStep(step.id, InstallStepStatus.DONE, "flags 0x%02X -> 0x%02X".format(patched.originalFlags, patched.newFlags))
+                        } finally {
+                            withContext(NonCancellable) {
+                                TempCacheManager.safeDelete(patched.patchedFile)
+                            }
+                        }
+                    }
+
+                    InstallStepAction.RebootFastbootd -> {
+                        when (val rb = fastbootEngine.reboot("reboot-fastboot", token)) {
+                            is FastbootEngine.FbResult.Err -> {
+                                updateExecutingStep(step.id, InstallStepStatus.FAILED, rb.error.detail)
+                                handleMtkError(rb.error)
+                                return@launchUsbJob
+                            }
+                            is FastbootEngine.FbResult.Ok -> {
+                                updateExecutingStep(step.id, InstallStepStatus.DONE, "Rebooted to fastbootd — reconnect & re-run Pre-Flight/Plan.")
+                                recordSuccess("ROM_GSI_PLAN", "Rebooting to fastbootd", "Wait for device to enumerate in fastbootd, then tap Review Install Plan again.")
+                                return@launchUsbJob
+                            }
+                        }
+                    }
+
+                    is InstallStepAction.DeleteLogicalPartition -> {
+                        when (val del = fastbootEngine.runRawCommand("delete-logical-partition:${act.name}", token)) {
+                            is FastbootEngine.FbResult.Err -> {
+                                updateExecutingStep(step.id, InstallStepStatus.FAILED, del.error.detail)
+                                handleMtkError(del.error)
+                                return@launchUsbJob
+                            }
+                            is FastbootEngine.FbResult.Ok -> updateExecutingStep(step.id, InstallStepStatus.DONE, "Deleted ${act.name}")
+                        }
+                    }
+
+                    is InstallStepAction.ResizeLogicalPartition -> {
+                        when (val rz = fastbootEngine.runRawCommand("resize-logical-partition:${act.name}:${act.sizeBytes}", token)) {
+                            is FastbootEngine.FbResult.Err -> {
+                                updateExecutingStep(step.id, InstallStepStatus.FAILED, rz.error.detail)
+                                handleMtkError(rz.error)
+                                return@launchUsbJob
+                            }
+                            is FastbootEngine.FbResult.Ok -> updateExecutingStep(step.id, InstallStepStatus.DONE, "Resized ${act.name} -> ${formatByteSize(act.sizeBytes)}")
+                        }
+                    }
+
+                    is InstallStepAction.FlashImageChunked -> {
+                        lastTotalBytes = act.sourceSizeBytes
+                        lastSentBytes = 0L
+                        val fl = fastbootEngine.downloadAndFlashSmart(
+                            context = appCtx,
+                            resolver = resolver,
+                            imageUri = act.sourceUri,
+                            imageSize = act.sourceSizeBytes,
+                            partition = act.partition,
+                            maxDownloadSize = plan.maxDownloadSizeBytes,
+                            token = token
+                        ) { p ->
+                            lastSentBytes = p.sentBytes
+                            lastTotalBytes = p.totalBytes
+                            _romGsiState.update { it.copy(activePlanProgress = p) }
+                            val pct = if (p.totalBytes > 0L) p.sentBytes.toFloat() / p.totalBytes.toFloat() else null
+                            _operationState.value = OperationState.Running(
+                                stage = "ROM_GSI_PLAN",
+                                label = "${act.partition}: ${p.phase}",
+                                progress = pct,
+                                detail = "${formatByteSize(p.sentBytes)} / ${formatByteSize(p.totalBytes)}"
+                            )
+                        }
+                        when (fl) {
+                            is FastbootEngine.FbResult.Err -> {
+                                updateExecutingStep(step.id, InstallStepStatus.FAILED, fl.error.detail)
+                                handleMtkError(fl.error)
+                                return@launchUsbJob
+                            }
+                            is FastbootEngine.FbResult.Ok -> {
+                                val chunks = fl.value
+                                updateExecutingStep(step.id, InstallStepStatus.DONE, "OK ($chunks chunk${if (chunks == 1) "" else "s"})")
+                            }
+                        }
+                    }
+
+                    InstallStepAction.WipeUserdataAndMetadata -> {
+                        val u = fastbootEngine.erasePartition("userdata", token)
+                        if (u is FastbootEngine.FbResult.Err) {
+                            updateExecutingStep(step.id, InstallStepStatus.FAILED, u.error.detail)
+                            handleMtkError(u.error)
+                            return@launchUsbJob
+                        }
+                        val m = fastbootEngine.erasePartition("metadata", token)
+                        if (m is FastbootEngine.FbResult.Err) {
+                            updateExecutingStep(step.id, InstallStepStatus.FAILED, m.error.detail)
+                            handleMtkError(m.error)
+                            return@launchUsbJob
+                        }
+                        updateExecutingStep(step.id, InstallStepStatus.DONE, "Erased userdata & metadata")
+                    }
+
+                    is InstallStepAction.SummaryNote -> {
+                        updateExecutingStep(step.id, InstallStepStatus.DONE, act.message)
+                    }
+                }
+            }
+
+            recordSuccess("ROM_GSI_PLAN", "Install Plan Complete", "${plan.title} finished cleanly.")
+        }
+    }
+
+    fun writeDeviceVarsToUri(uri: Uri) {
+        val vars = _fastbootState.value.vars
+        val text = buildString {
+            appendLine("# MtkRescue Fastboot Device Vars Backup")
+            appendLine("# Captured: ${logger.nowTimeText()}")
+            appendLine("# Active Slot Target: _${_romGsiState.value.targetSlot}")
+            appendLine()
+            vars.toSortedMap().forEach { (k, v) -> appendLine("$k=$v") }
+        }
+        vmScope.launch(Dispatchers.IO) {
+            try {
+                getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(text.toByteArray(Charsets.UTF_8))
+                }
+                logger.info("BACKUP", "Saved ${vars.size} Fastboot variable(s) to backup .txt.")
+            } catch (e: Exception) {
+                logger.error("BACKUP", "Failed saving device vars: ${e.message}")
+            }
+        }
+    }
+
     /**
-     * Clears log buffers ONLY — never touches SharedPreferences, loaded files, or test mode state.
+     * Clears log buffers ONLY — never touches SharedPreferences or loaded files.
      */
     fun clearLogs() {
         logger.clear()

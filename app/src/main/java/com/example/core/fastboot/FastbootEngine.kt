@@ -1,6 +1,7 @@
 package com.example.core.fastboot
 
 import android.content.ContentResolver
+import android.content.Context
 import android.net.Uri
 import com.example.core.log.EventLogger
 import com.example.core.model.AbSlotInfo
@@ -395,6 +396,110 @@ class FastbootEngine(
             is FbResult.Err -> flash
         }
     }
+
+    /**
+     * Streams single-pass flash if image fits within `maxDownloadSize`, or automatically splits
+     * oversized RAW / SPARSE images via [SparseSplitter] into sequential sparse sub-images with
+     * leading DONT_CARE offsets and aggregate progress reporting.
+     */
+    suspend fun downloadAndFlashSmart(
+        context: Context,
+        resolver: ContentResolver,
+        imageUri: Uri,
+        imageSize: Long,
+        partition: String,
+        maxDownloadSize: Long,
+        token: CancellationToken,
+        onProgress: (TransferProgress) -> Unit
+    ): FbResult<Int> = withContext(Dispatchers.IO) {
+        if (!SparseSplitter.needsSplitting(imageSize, maxDownloadSize)) {
+            return@withContext when (
+                val res = downloadAndFlash(resolver, imageUri, imageSize, partition, token, onProgress)
+            ) {
+                is FbResult.Ok -> FbResult.Ok(1)
+                is FbResult.Err -> res
+            }
+        }
+
+        val budget = SparseSplitter.computeEffectiveBudget(maxDownloadSize)
+        val estChunks = SparseSplitter.estimateChunkCount(imageSize, maxDownloadSize)
+        logger.info(
+            "FB",
+            "Image (${formatByteSize(imageSize)}) exceeds buffer (${formatByteSize(budget)}) — " +
+                "splitting into ~$estChunks sparse chunks for '$partition'."
+        )
+
+        val overallStartNs = System.nanoTime()
+        var aggregateSent = 0L
+        var chunksSent = 0
+        var failure: FbResult.Err? = null
+
+        try {
+            SparseSplitter.streamSplitAndConsume(
+                context = context,
+                resolver = resolver,
+                sourceUri = imageUri,
+                sourceSize = imageSize,
+                maxDownloadSize = maxDownloadSize,
+                token = token
+            ) { sub ->
+                val baseSent = aggregateSent
+                val subUri = Uri.fromFile(sub.file)
+                val label = "Chunk ${sub.chunkIndex}/${sub.estimatedTotalChunks}"
+                logger.info("FB", "$label (${formatByteSize(sub.byteSize)}) -> flash:$partition")
+
+                when (
+                    val res = downloadAndFlash(
+                        resolver = resolver,
+                        imageUri = subUri,
+                        imageSize = sub.byteSize,
+                        partition = partition,
+                        token = token
+                    ) { chunkProg ->
+                        val overallSent = (baseSent + chunkProg.sentBytes).coerceAtMost(imageSize.coerceAtLeast(baseSent + chunkProg.sentBytes))
+                        val elapsedSec = maxOf((System.nanoTime() - overallStartNs) / 1_000_000_000.0, 0.001)
+                        val overallMbps = (overallSent / (1024.0 * 1024.0)) / elapsedSec
+                        onProgress(
+                            TransferProgress(
+                                sentBytes = overallSent,
+                                totalBytes = maxOf(imageSize, overallSent),
+                                speedMBps = overallMbps,
+                                phase = "$label • ${chunkProg.phase}"
+                            )
+                        )
+                    }
+                ) {
+                    is FbResult.Err -> {
+                        failure = res
+                        throw ChunkAbortException(res.error)
+                    }
+                    is FbResult.Ok -> {
+                        aggregateSent += sub.byteSize
+                        chunksSent = sub.chunkIndex
+                    }
+                }
+            }
+        } catch (ce: CancellationException) {
+            logger.cancel("FB", "Chunked flash cancelled after $chunksSent chunk(s).")
+            throw ce
+        } catch (ab: ChunkAbortException) {
+            return@withContext FbResult.Err(ab.error)
+        } catch (e: IOException) {
+            val err = MtkError.InvalidImageOrSparse(
+                e.message ?: "Sparse chunk splitting failed.",
+                "FASTBOOT_SPARSE_SPLIT"
+            )
+            logger.error("FB", err.detail, code = err.code)
+            return@withContext FbResult.Err(err)
+        }
+
+        failure ?: run {
+            logger.info("FB", "Chunked flash complete: $chunksSent sparse chunk(s) -> $partition.", code = "FLASH_OK")
+            FbResult.Ok(chunksSent)
+        }
+    }
+
+    private class ChunkAbortException(val error: MtkError) : RuntimeException(error.detail)
 
     suspend fun downloadAndBoot(
         resolver: ContentResolver,

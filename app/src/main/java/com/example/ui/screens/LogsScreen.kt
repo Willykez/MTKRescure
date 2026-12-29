@@ -79,7 +79,6 @@ import com.example.core.model.AttemptSummary
 import com.example.core.model.LogEntry
 import com.example.core.model.LogLevel
 import com.example.ui.components.FinalAttemptBanner
-import com.example.ui.components.OfflineTestBanner
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAppearanceTokens
 import com.example.ui.theme.LocalTelemetryColors
@@ -93,7 +92,6 @@ fun LogsScreen(
     attemptSummary: AttemptSummary?,
     attemptHistory: List<AttemptSummary>,
     frozenTransferNote: String?,
-    testModeEnabled: Boolean,
     autoScrollEnabled: Boolean,
     exportTextProvider: () -> String,
     exportAttemptReportProvider: (Long?) -> String,
@@ -194,9 +192,6 @@ fun LogsScreen(
             ),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        if (testModeEnabled) {
-            OfflineTestBanner()
-        }
 
         // Row 1: Attempt History Switcher + Wrap toggle + A- / A+ Font Stepper
         Row(
