@@ -82,6 +82,8 @@ import com.example.ui.components.FinalAttemptBanner
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAppearanceTokens
 import com.example.ui.theme.LocalTelemetryColors
+import com.example.ui.theme.contrastForeground
+import com.example.ui.theme.mtkTextFieldColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -330,12 +332,7 @@ fun LogsScreen(
             singleLine = true,
             shape = RoundedCornerShape(12.dp),
             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = sem.consoleBg,
-                unfocusedContainerColor = sem.consoleBg,
-                focusedBorderColor = sem.blue,
-                unfocusedBorderColor = sem.cardBorder
-            ),
+            colors = mtkTextFieldColors(),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("logs_search_input")
@@ -370,7 +367,7 @@ fun LogsScreen(
             LogFilterPill(
                 label = "INFO (${countsByLevel[LogLevel.INFO] ?: 0})",
                 selected = selectedFilter == LogLevel.INFO,
-                accent = Color(0xFF94A3B8),
+                accent = sem.textSecondary,
                 onClick = { selectedFilter = if (selectedFilter == LogLevel.INFO) null else LogLevel.INFO }
             )
             LogFilterPill(
@@ -488,7 +485,7 @@ fun LogsScreen(
                     },
                     shape = CircleShape,
                     containerColor = sem.blue,
-                    contentColor = Color.White,
+                    contentColor = contrastForeground(sem.blue),
                     modifier = Modifier.testTag("logs_jump_bottom_fab")
                 ) {
                     Icon(Icons.Rounded.ArrowDownward, contentDescription = "Jump to bottom")

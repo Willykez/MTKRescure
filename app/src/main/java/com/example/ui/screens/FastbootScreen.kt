@@ -80,7 +80,11 @@ import com.example.ui.components.TelemetryKeyValue
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAppearanceTokens
 import com.example.ui.theme.LocalTelemetryColors
+import com.example.ui.theme.MtkEmerald
 import com.example.ui.theme.MtkEmeraldActionBrush
+import com.example.ui.theme.contrastForeground
+import com.example.ui.theme.mtkSwitchColors
+import com.example.ui.theme.mtkTextFieldColors
 import com.example.ui.viewmodel.FastbootUiState
 
 private data class PartitionOption(
@@ -484,10 +488,7 @@ fun FastbootScreen(
                     Switch(
                         checked = state.dataSafeMode,
                         onCheckedChange = onDataSafeModeChange,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = sem.ok
-                        ),
+                        colors = mtkSwitchColors(sem.ok),
                         modifier = Modifier.testTag("data_safe_switch")
                     )
                 }
@@ -580,9 +581,9 @@ fun FastbootScreen(
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Color.Transparent,
-                                contentColor = Color(0xFF04221B),
+                                contentColor = contrastForeground(MtkEmerald),
                                 disabledContainerColor = Color.Transparent,
-                                disabledContentColor = sem.mutedText
+                                disabledContentColor = sem.textMuted
                             ),
                             modifier = Modifier
                                 .fillMaxSize()
@@ -632,7 +633,8 @@ fun FastbootScreen(
         ModalBottomSheet(
             onDismissRequest = { showViewAllSheet = false },
             sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = sem.textPrimary
         ) {
             Column(
                 modifier = Modifier
@@ -662,6 +664,7 @@ fun FastbootScreen(
                     label = { Text("Custom Partition Override") },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                    colors = mtkTextFieldColors(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("custom_partition_input")
@@ -736,7 +739,11 @@ fun FastbootScreen(
                             Text("vbmeta Disable Verity Reminder", style = MaterialTheme.typography.titleSmall)
                             Text("Logs byte 0x7B patching note before flash.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Switch(checked = state.vbmetaDisableVerityNote, onCheckedChange = onVbmetaToggle)
+                        Switch(
+                            checked = state.vbmetaDisableVerityNote,
+                            onCheckedChange = onVbmetaToggle,
+                            colors = mtkSwitchColors()
+                        )
                     }
                 }
 
@@ -799,7 +806,11 @@ fun FastbootScreen(
                         Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = sem.danger, modifier = Modifier.size(16.dp))
                         Text("Unlock Single-Partition Erase", style = MaterialTheme.typography.bodySmall, color = sem.danger)
                     }
-                    Switch(checked = state.advancedUnlocked, onCheckedChange = onToggleAdvanced)
+                    Switch(
+                        checked = state.advancedUnlocked,
+                        onCheckedChange = onToggleAdvanced,
+                        colors = mtkSwitchColors(sem.danger)
+                    )
                 }
                 if (state.advancedUnlocked) {
                     OutlinedTextField(
@@ -807,6 +818,7 @@ fun FastbootScreen(
                         onValueChange = { eraseTarget = it },
                         label = { Text("Partition to erase") },
                         singleLine = true,
+                        colors = mtkTextFieldColors(),
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedButton(
@@ -830,6 +842,8 @@ fun FastbootScreen(
         AlertDialog(
             onDismissRequest = { showRebootMenu = false },
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            titleContentColor = sem.textPrimary,
+            textContentColor = sem.textPrimary,
             title = { Text("Reboot / Power Menu", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -978,7 +992,7 @@ private fun PartitionPillChip(
             Icon(
                 imageVector = Icons.Rounded.Check,
                 contentDescription = null,
-                tint = Color.White,
+                tint = fg,
                 modifier = Modifier.size(15.dp)
             )
         }

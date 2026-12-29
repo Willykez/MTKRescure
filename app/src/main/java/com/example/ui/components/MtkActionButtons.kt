@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import com.example.core.settings.VisualSkin
 import com.example.ui.theme.LocalAppearanceTokens
 import com.example.ui.theme.LocalTelemetryColors
+import com.example.ui.theme.contrastForeground
 
 @Composable
 fun MtkPrimaryActionButton(
@@ -40,7 +41,7 @@ fun MtkPrimaryActionButton(
     icon: ImageVector? = null,
     enabled: Boolean = true,
     brush: Brush? = null,
-    contentColor: Color = Color.White
+    contentColor: Color = contrastForeground(MaterialTheme.colorScheme.primary)
 ) {
     val sem = LocalTelemetryColors.current
     val tokens = LocalAppearanceTokens.current
@@ -76,7 +77,7 @@ fun MtkPrimaryActionButton(
                 containerColor = Color.Transparent,
                 contentColor = contentColor,
                 disabledContainerColor = Color.Transparent,
-                disabledContentColor = sem.mutedText
+                disabledContentColor = sem.textMuted
             ),
             modifier = Modifier.fillMaxSize()
         ) {

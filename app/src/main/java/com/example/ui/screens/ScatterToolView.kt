@@ -72,7 +72,11 @@ import com.example.ui.components.TelemetryCard
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAppearanceTokens
 import com.example.ui.theme.LocalTelemetryColors
+import com.example.ui.theme.MtkEmerald
 import com.example.ui.theme.MtkEmeraldActionBrush
+import com.example.ui.theme.contrastForeground
+import com.example.ui.theme.mtkSwitchColors
+import com.example.ui.theme.mtkTextFieldColors
 import com.example.ui.viewmodel.ScatterUiState
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -324,10 +328,7 @@ fun ScatterToolView(
                             Switch(
                                 checked = state.firmwareUpgradeUnlocked,
                                 onCheckedChange = onFirmwareUpgradeToggle,
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color(0xFF1C1300),
-                                    checkedTrackColor = sem.warning
-                                ),
+                                colors = mtkSwitchColors(sem.warning),
                                 modifier = Modifier.testTag("unlock_firmware_upgrade_switch")
                             )
                         }
@@ -382,12 +383,7 @@ fun ScatterToolView(
                             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
                             singleLine = true,
                             shape = RoundedCornerShape(10.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = sem.consoleBg,
-                                unfocusedContainerColor = sem.consoleBg,
-                                focusedBorderColor = sem.blue,
-                                unfocusedBorderColor = sem.cardBorder
-                            ),
+                            colors = mtkTextFieldColors(),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("scatter_search_input")
@@ -515,9 +511,9 @@ fun ScatterToolView(
                             shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Color.Transparent,
-                                contentColor = Color(0xFF04221B),
+                                contentColor = contrastForeground(MtkEmerald),
                                 disabledContainerColor = Color.Transparent,
-                                disabledContentColor = sem.mutedText
+                                disabledContentColor = sem.textMuted
                             ),
                             modifier = Modifier
                                 .height(48.dp)
@@ -539,7 +535,8 @@ fun ScatterToolView(
         ModalBottomSheet(
             onDismissRequest = onDismissReview,
             sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.surfaceContainer
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            contentColor = sem.textPrimary
         ) {
             Column(
                 modifier = Modifier
@@ -625,7 +622,7 @@ fun ScatterToolView(
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = sem.ok,
-                            contentColor = Color(0xFF04221B)
+                            contentColor = contrastForeground(sem.ok)
                         ),
                         modifier = Modifier
                             .weight(1.2f)

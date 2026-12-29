@@ -84,6 +84,8 @@ import com.example.ui.components.TelemetryCard
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAppearanceTokens
 import com.example.ui.theme.LocalTelemetryColors
+import com.example.ui.theme.contrastForeground
+import com.example.ui.theme.mtkTextFieldColors
 import kotlinx.coroutines.launch
 
 private val READ_INFO_CHIPS = listOf(
@@ -797,12 +799,7 @@ fun TerminalScreen(
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(onSend = { submitCurrent() }),
                         shape = RoundedCornerShape(24.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = sem.consoleBg,
-                            unfocusedContainerColor = sem.consoleBg,
-                            focusedBorderColor = sem.blue,
-                            unfocusedBorderColor = sem.cardBorder
-                        ),
+                        colors = mtkTextFieldColors(),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("terminal_command_input")
@@ -828,7 +825,7 @@ fun TerminalScreen(
                             contentDescription = if (isRunning) "Stop command" else "Send command",
                             tint = when {
                                 isRunning -> sem.warning
-                                inputText.isNotBlank() -> Color.White
+                                inputText.isNotBlank() -> contrastForeground(sem.blue)
                                 else -> sem.mutedText
                             },
                             modifier = Modifier.size(19.dp)

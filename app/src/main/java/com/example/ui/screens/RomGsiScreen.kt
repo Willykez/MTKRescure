@@ -76,6 +76,8 @@ import com.example.ui.components.TelemetryCard
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAppearanceTokens
 import com.example.ui.theme.LocalTelemetryColors
+import com.example.ui.theme.mtkCheckboxColors
+import com.example.ui.theme.mtkSwitchColors
 import com.example.ui.viewmodel.FitCheckLevel
 import com.example.ui.viewmodel.RomGsiUiState
 
@@ -523,8 +525,12 @@ fun RomGsiScreen(
                                     .clickable { onToggleDisableVerity(!state.disableVerity) },
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Checkbox(checked = state.disableVerity, onCheckedChange = onToggleDisableVerity)
-                                Text("--disable-verity (0x01 • HASHTREE)", style = MaterialTheme.typography.bodySmall)
+                                Checkbox(
+                                    checked = state.disableVerity,
+                                    onCheckedChange = onToggleDisableVerity,
+                                    colors = mtkCheckboxColors()
+                                )
+                                Text("--disable-verity (0x01 • HASHTREE)", style = MaterialTheme.typography.bodySmall, color = sem.textPrimary)
                             }
                             Row(
                                 modifier = Modifier
@@ -533,8 +539,12 @@ fun RomGsiScreen(
                                     .clickable { onToggleDisableVerification(!state.disableVerification) },
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Checkbox(checked = state.disableVerification, onCheckedChange = onToggleDisableVerification)
-                                Text("--disable-verification (0x02 • VERIF)", style = MaterialTheme.typography.bodySmall)
+                                Checkbox(
+                                    checked = state.disableVerification,
+                                    onCheckedChange = onToggleDisableVerification,
+                                    colors = mtkCheckboxColors()
+                                )
+                                Text("--disable-verification (0x02 • VERIF)", style = MaterialTheme.typography.bodySmall, color = sem.textPrimary)
                             }
                             WarningNoteBanner(
                                 "Patches a temp copy in cacheDir/mtkrescue_tmp only (original untouched). If bootloops persist, also inspect vbmeta_system / vbmeta_vendor.",
@@ -674,6 +684,7 @@ fun RomGsiScreen(
                                 Switch(
                                     checked = state.cleanFlashWipe,
                                     onCheckedChange = onSetReviewCleanFlash,
+                                    colors = mtkSwitchColors(if (state.cleanFlashWipe) sem.danger else MaterialTheme.colorScheme.primary),
                                     modifier = Modifier.testTag("gsi_clean_flash_toggle")
                                 )
                             }
@@ -762,6 +773,7 @@ fun RomGsiScreen(
                                     Switch(
                                         checked = state.unlockRedFolderImages,
                                         onCheckedChange = onToggleUnlockRedFolder,
+                                        colors = mtkSwitchColors(sem.danger),
                                         modifier = Modifier.testTag("unlock_red_folder_switch")
                                     )
                                 }
@@ -787,7 +799,8 @@ fun RomGsiScreen(
                                         Checkbox(
                                             checked = checked,
                                             enabled = !lockedRed,
-                                            onCheckedChange = { onToggleRomFolderImage(img.name) }
+                                            onCheckedChange = { onToggleRomFolderImage(img.name) },
+                                            colors = mtkCheckboxColors()
                                         )
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(

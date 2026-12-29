@@ -14,10 +14,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -105,15 +107,17 @@ fun MtkSurfaceCard(
     }
 
     if (skin == VisualSkin.TRANSLUCENT_GLASS) {
-        Column(modifier = cardModifier.padding(effectivePadding)) {
-            CardHeaderIfNeeded(
-                title = title,
-                icon = icon,
-                accentColor = accentColor,
-                trailing = trailing,
-                spacingBottom = if (skin == VisualSkin.COMPACT_BENCH) 6.dp else 10.dp
-            )
-            content()
+        CompositionLocalProvider(LocalContentColor provides sem.textPrimary) {
+            Column(modifier = cardModifier.padding(effectivePadding)) {
+                CardHeaderIfNeeded(
+                    title = title,
+                    icon = icon,
+                    accentColor = accentColor,
+                    trailing = trailing,
+                    spacingBottom = 10.dp
+                )
+                content()
+            }
         }
     } else {
         val stroke = when (skin) {
@@ -130,6 +134,7 @@ fun MtkSurfaceCard(
             modifier = cardModifier,
             shape = shape,
             color = resolvedBg,
+            contentColor = sem.textPrimary,
             border = stroke,
             tonalElevation = elevation,
             shadowElevation = if (skin == VisualSkin.ONE_UI_SPACIOUS && !sem.isDark) 2.dp else 0.dp

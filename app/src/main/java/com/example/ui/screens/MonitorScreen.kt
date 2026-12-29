@@ -62,7 +62,9 @@ import com.example.ui.components.TelemetryCard
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAppearanceTokens
 import com.example.ui.theme.LocalTelemetryColors
+import com.example.ui.theme.MtkAmber
 import com.example.ui.theme.MtkAmberActionBrush
+import com.example.ui.theme.contrastForeground
 
 @Composable
 fun MonitorScreen(
@@ -403,7 +405,7 @@ fun MonitorScreen(
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Color.Transparent,
-                                contentColor = Color(0xFF1A1200),
+                                contentColor = contrastForeground(MtkAmber),
                                 disabledContainerColor = Color.Transparent,
                                 disabledContentColor = sem.mutedText
                             ),

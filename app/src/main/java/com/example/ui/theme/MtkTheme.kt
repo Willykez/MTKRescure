@@ -10,9 +10,16 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CheckboxColors
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Shapes
+import androidx.compose.material3.SwitchColors
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.TextFieldColors
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -99,6 +106,14 @@ val MtkDaBannerBrush: Brush = Brush.linearGradient(
     colors = listOf(Color(0xFF1A1C3A), Color(0xFF282058), Color(0xFF182236))
 )
 
+/**
+ * Luminance-aware foreground color for filled buttons, selected chips, badges, and swatches.
+ * Returns deep navy ink on bright accents (amber, cyan, emerald, light dynamic hues)
+ * and crisp white on dark/saturated accents.
+ */
+fun contrastForeground(bg: Color): Color =
+    if (bg.luminance() > 0.42f) Color(0xFF09111F) else Color.White
+
 @Immutable
 data class TelemetrySemanticColors(
     val ok: Color = MtkEmerald,
@@ -124,6 +139,14 @@ data class TelemetrySemanticColors(
     val bottomBarBg: Color = MtkBottomBarSurface,
     val bottomBarDivider: Color = MtkBottomBarDivider,
     val mutedText: Color = MtkTextMuted,
+    val textPrimary: Color = MtkTextPrimary,
+    val textSecondary: Color = MtkTextSecondary,
+    val textMuted: Color = MtkTextMuted,
+    val surfaceCard: Color = MtkCardSurface,
+    val surfaceElevated: Color = MtkCardSurfaceHigh,
+    val surfaceSubtle: Color = MtkTerminalBg,
+    val borderHairline: Color = MtkCardBorder,
+    val borderStrong: Color = Color(0xFF334155),
     val isDark: Boolean = true,
     val glassHighlight: Color = Color(0x28FFFFFF),
     val bgTop: Color = MtkBgTop,
@@ -158,19 +181,19 @@ private fun buildDarkColorScheme(
     val accentContainer = accent.copy(alpha = if (amoled) 0.24f else 0.18f)
     return darkColorScheme(
         primary = accent,
-        onPrimary = if (accent.luminance() > 0.5f) Color(0xFF08101C) else Color.White,
+        onPrimary = contrastForeground(accent),
         primaryContainer = accentContainer,
         onPrimaryContainer = Color(0xFFEFF6FF),
         secondary = secondaryAccent,
-        onSecondary = Color(0xFF0B111C),
+        onSecondary = contrastForeground(secondaryAccent),
         secondaryContainer = MtkAmberContainer,
         onSecondaryContainer = MtkAmber,
         tertiary = MtkTeal,
-        onTertiary = Color(0xFF04221B),
+        onTertiary = contrastForeground(MtkTeal),
         tertiaryContainer = MtkEmeraldContainer,
         onTertiaryContainer = MtkTeal,
         error = MtkRed,
-        onError = Color.White,
+        onError = contrastForeground(MtkRed),
         errorContainer = MtkRedContainer,
         onErrorContainer = Color(0xFFFECACA),
         background = bgTop,
@@ -199,21 +222,24 @@ private fun buildLightColorScheme(
     val cardHigh = Color(0xFFF1F5FA)
     val border = Color(0xFFD5DFEC)
     val primaryDark = darkenForLightBg(accent)
+    val secondaryDark = darkenForLightBg(secondaryAccent)
+    val tertiaryLight = Color(0xFF059669)
+    val errorLight = Color(0xFFDC2626)
     return lightColorScheme(
         primary = primaryDark,
-        onPrimary = Color.White,
+        onPrimary = contrastForeground(primaryDark),
         primaryContainer = primaryDark.copy(alpha = 0.14f),
         onPrimaryContainer = primaryDark,
-        secondary = darkenForLightBg(secondaryAccent),
-        onSecondary = Color.White,
+        secondary = secondaryDark,
+        onSecondary = contrastForeground(secondaryDark),
         secondaryContainer = Color(0xFFFEF3C7),
         onSecondaryContainer = Color(0xFF92400E),
-        tertiary = Color(0xFF059669),
-        onTertiary = Color.White,
+        tertiary = tertiaryLight,
+        onTertiary = contrastForeground(tertiaryLight),
         tertiaryContainer = Color(0xFFD1FAE5),
         onTertiaryContainer = Color(0xFF065F46),
-        error = Color(0xFFDC2626),
-        onError = Color.White,
+        error = errorLight,
+        onError = contrastForeground(errorLight),
         errorContainer = Color(0xFFFEE2E2),
         onErrorContainer = Color(0xFF991B1B),
         background = bgTop,
@@ -276,6 +302,14 @@ private fun buildSemanticColors(
             bottomBarBg = if (amoled) Color(0xFF06090F) else MtkBottomBarSurface,
             bottomBarDivider = if (amoled) Color(0xFF161F2D) else MtkBottomBarDivider,
             mutedText = MtkTextMuted,
+            textPrimary = MtkTextPrimary,
+            textSecondary = if (amoled) Color(0xFFA8B7CC) else MtkTextSecondary,
+            textMuted = MtkTextMuted,
+            surfaceCard = if (amoled) Color(0xFF0B0F16) else MtkCardSurface,
+            surfaceElevated = if (amoled) Color(0xFF141B26) else MtkCardSurfaceHigh,
+            surfaceSubtle = if (amoled) Color(0xFF04060A) else MtkTerminalBg,
+            borderHairline = if (amoled) Color(0xFF1F2A3A) else MtkCardBorder,
+            borderStrong = if (amoled) Color(0xFF2D3B50) else Color(0xFF334155),
             isDark = true,
             glassHighlight = Color(0x2EFFFFFF),
             bgTop = if (amoled) Color.Black else MtkBgTop,
@@ -304,11 +338,19 @@ private fun buildSemanticColors(
             indigo = indigoLight,
             blueContainer = accentLight.copy(alpha = 0.14f),
             slateButton = Color(0xFFE2E8F0),
-            consoleBg = Color(0xFF0F172A), // Keep logs/terminal razor sharp dark or legible? Keep light tint for light mode!
+            consoleBg = Color(0xFFEDF2F8),
             cardBorder = Color(0xFFD5DFEC),
             bottomBarBg = Color(0xFFFFFFFF),
             bottomBarDivider = Color(0xFFE2E8F0),
             mutedText = Color(0xFF64748B),
+            textPrimary = Color(0xFF0F172A),
+            textSecondary = Color(0xFF475569),
+            textMuted = Color(0xFF64748B),
+            surfaceCard = Color(0xFFFFFFFF),
+            surfaceElevated = Color(0xFFF1F5FA),
+            surfaceSubtle = Color(0xFFE8EEF6),
+            borderHairline = Color(0xFFD5DFEC),
+            borderStrong = Color(0xFFB8C7DC),
             isDark = false,
             glassHighlight = Color(0xB8FFFFFF),
             bgTop = Color(0xFFF4F7FB),
@@ -340,19 +382,34 @@ fun MtkRescueTheme(
     val baseScheme = when {
         appearance.useDynamicColor && supportsDynamic && isDark -> {
             val dyn = dynamicDarkColorScheme(context)
+            val safeDyn = dyn.copy(
+                onPrimary = contrastForeground(dyn.primary),
+                onSecondary = contrastForeground(dyn.secondary),
+                onTertiary = contrastForeground(dyn.tertiary),
+                onBackground = MtkTextPrimary,
+                onSurface = MtkTextPrimary
+            )
             if (isAmoled) {
-                dyn.copy(
+                safeDyn.copy(
                     background = Color.Black,
                     surface = Color(0xFF03060B),
                     surfaceContainerLowest = Color(0xFF04060A),
                     surfaceContainerLow = Color(0xFF06090F),
                     surfaceContainer = Color(0xFF0B0F16),
-                    surfaceContainerHigh = Color(0xFF141B26)
+                    surfaceContainerHigh = Color(0xFF141B26),
+                    surfaceContainerHighest = Color(0xFF1C2636)
                 )
-            } else dyn
+            } else safeDyn
         }
         appearance.useDynamicColor && supportsDynamic && !isDark -> {
-            dynamicLightColorScheme(context)
+            val dyn = dynamicLightColorScheme(context)
+            dyn.copy(
+                onPrimary = contrastForeground(dyn.primary),
+                onSecondary = contrastForeground(dyn.secondary),
+                onTertiary = contrastForeground(dyn.tertiary),
+                onBackground = Color(0xFF0F172A),
+                onSurface = Color(0xFF0F172A)
+            )
         }
         isDark -> buildDarkColorScheme(
             accent = appearance.accentPreset.color,
@@ -421,10 +478,73 @@ fun MtkRescueTheme(
         MaterialTheme(
             colorScheme = baseScheme,
             typography = MtkTypography,
-            shapes = shapes,
-            content = content
-        )
+            shapes = shapes
+        ) {
+            CompositionLocalProvider(
+                LocalContentColor provides baseScheme.onBackground,
+                content = content
+            )
+        }
     }
+}
+
+@Composable
+fun mtkSwitchColors(
+    checkedTrackColor: Color = MaterialTheme.colorScheme.primary
+): SwitchColors {
+    val sem = LocalTelemetryColors.current
+    return SwitchDefaults.colors(
+        checkedThumbColor = contrastForeground(checkedTrackColor),
+        checkedTrackColor = checkedTrackColor,
+        checkedBorderColor = checkedTrackColor,
+        uncheckedThumbColor = sem.textSecondary,
+        uncheckedTrackColor = sem.surfaceSubtle,
+        uncheckedBorderColor = sem.borderStrong,
+        disabledCheckedThumbColor = sem.textMuted,
+        disabledCheckedTrackColor = checkedTrackColor.copy(alpha = 0.35f),
+        disabledUncheckedThumbColor = sem.textMuted.copy(alpha = 0.6f),
+        disabledUncheckedTrackColor = sem.surfaceSubtle.copy(alpha = 0.5f),
+        disabledUncheckedBorderColor = sem.borderHairline
+    )
+}
+
+@Composable
+fun mtkCheckboxColors(): CheckboxColors {
+    val sem = LocalTelemetryColors.current
+    val primary = MaterialTheme.colorScheme.primary
+    return CheckboxDefaults.colors(
+        checkedColor = primary,
+        checkmarkColor = contrastForeground(primary),
+        uncheckedColor = sem.borderStrong,
+        disabledCheckedColor = sem.textMuted.copy(alpha = 0.45f),
+        disabledUncheckedColor = sem.borderHairline
+    )
+}
+
+@Composable
+fun mtkTextFieldColors(): TextFieldColors {
+    val sem = LocalTelemetryColors.current
+    val scheme = MaterialTheme.colorScheme
+    return OutlinedTextFieldDefaults.colors(
+        focusedTextColor = scheme.onSurface,
+        unfocusedTextColor = scheme.onSurface,
+        disabledTextColor = sem.textMuted,
+        focusedContainerColor = sem.consoleBg,
+        unfocusedContainerColor = sem.consoleBg,
+        disabledContainerColor = sem.surfaceSubtle.copy(alpha = 0.55f),
+        cursorColor = scheme.primary,
+        focusedBorderColor = scheme.primary,
+        unfocusedBorderColor = sem.cardBorder,
+        errorBorderColor = sem.danger,
+        focusedLabelColor = scheme.primary,
+        unfocusedLabelColor = sem.textSecondary,
+        focusedPlaceholderColor = sem.textMuted,
+        unfocusedPlaceholderColor = sem.textMuted,
+        focusedLeadingIconColor = scheme.primary,
+        unfocusedLeadingIconColor = sem.textSecondary,
+        focusedTrailingIconColor = scheme.onSurface,
+        unfocusedTrailingIconColor = sem.textSecondary
+    )
 }
 
 /**

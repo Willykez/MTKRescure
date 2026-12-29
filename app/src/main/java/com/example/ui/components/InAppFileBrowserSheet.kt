@@ -84,6 +84,8 @@ import com.example.core.storage.StorageManagerHelper
 import com.example.core.storage.StorageVolumeInfo
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalTelemetryColors
+import com.example.ui.theme.contrastForeground
+import com.example.ui.theme.mtkTextFieldColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -152,7 +154,8 @@ fun InAppFileBrowserSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = sem.textPrimary
     ) {
         Column(
             modifier = Modifier
@@ -218,7 +221,10 @@ fun InAppFileBrowserSheet(
                         ) {
                             Button(
                                 onClick = onRequestAllFilesAccess,
-                                colors = ButtonDefaults.buttonColors(containerColor = sem.blue, contentColor = Color.White),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = sem.blue,
+                                    contentColor = contrastForeground(sem.blue)
+                                ),
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .weight(1f)
@@ -476,12 +482,7 @@ fun InAppFileBrowserSheet(
                         leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
                         singleLine = true,
                         shape = RoundedCornerShape(10.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = sem.consoleBg,
-                            unfocusedContainerColor = sem.consoleBg,
-                            focusedBorderColor = sem.blue,
-                            unfocusedBorderColor = sem.cardBorder
-                        ),
+                        colors = mtkTextFieldColors(),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("file_browser_search_input")
@@ -649,6 +650,9 @@ fun InAppFileBrowserSheet(
                 previewReport = null
             },
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            titleContentColor = sem.textPrimary,
+            textContentColor = sem.textPrimary,
+            iconContentColor = sem.blue,
             title = {
                 Text(
                     text = previewReport?.name ?: "Inspecting File…",

@@ -77,7 +77,10 @@ import com.example.ui.components.TelemetryKeyValue
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAppearanceTokens
 import com.example.ui.theme.LocalTelemetryColors
+import com.example.ui.theme.MtkPrimaryBlue
 import com.example.ui.theme.MtkSendDaGradientBrush
+import com.example.ui.theme.contrastForeground
+import com.example.ui.theme.mtkTextFieldColors
 import com.example.ui.viewmodel.DaManualParams
 import com.example.ui.viewmodel.PickedFile
 
@@ -126,12 +129,7 @@ fun DaPayloadScreen(
     var xflashJsonDraft by remember { mutableStateOf("") }
     var xflashError by remember { mutableStateOf<String?>(null) }
 
-    val textFieldColors = OutlinedTextFieldDefaults.colors(
-        focusedContainerColor = sem.consoleBg,
-        unfocusedContainerColor = sem.consoleBg,
-        focusedBorderColor = sem.blue,
-        unfocusedBorderColor = sem.cardBorder
-    )
+    val textFieldColors = mtkTextFieldColors()
 
     val tokens = LocalAppearanceTokens.current
     LazyColumn(
@@ -609,7 +607,7 @@ fun DaPayloadScreen(
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Color.Transparent,
-                                contentColor = Color.White
+                                contentColor = contrastForeground(MtkPrimaryBlue)
                             ),
                             modifier = Modifier
                                 .fillMaxSize()
@@ -684,6 +682,8 @@ fun DaPayloadScreen(
         AlertDialog(
             onDismissRequest = { showXFlashDialog = false },
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            titleContentColor = sem.textPrimary,
+            textContentColor = sem.textPrimary,
             title = { Text("XFlash Command Map JSON") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -746,7 +746,7 @@ private fun DaSegmentPill(
 ) {
     val sem = LocalTelemetryColors.current
     val bg = if (selected) sem.blue else Color.Transparent
-    val fg = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+    val fg = if (selected) contrastForeground(sem.blue) else MaterialTheme.colorScheme.onSurfaceVariant
     Row(
         modifier = modifier
             .height(42.dp)

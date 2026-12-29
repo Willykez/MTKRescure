@@ -84,6 +84,8 @@ import com.example.core.settings.MotionLevel
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAppearanceTokens
 import com.example.ui.theme.LocalTelemetryColors
+import com.example.ui.theme.contrastForeground
+import com.example.ui.theme.mtkTextFieldColors
 import com.example.ui.viewmodel.AuthPromptState
 import com.example.ui.viewmodel.PendingDaActionModal
 import com.example.ui.viewmodel.PreFlashConfirmModalState
@@ -534,6 +536,9 @@ fun DaActionAuthDialog(
     AlertDialog(
         onDismissRequest = onCancel,
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        titleContentColor = sem.textPrimary,
+        textContentColor = sem.textPrimary,
+        iconContentColor = if (cfg?.slaEnabled == true || cfg?.daaEnabled == true) sem.warning else sem.brom,
         icon = {
             Icon(
                 imageVector = Icons.Rounded.Security,
@@ -650,6 +655,10 @@ fun AuthRequiredDialog(
     val sem = LocalTelemetryColors.current
     AlertDialog(
         onDismissRequest = onCancel,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        titleContentColor = sem.textPrimary,
+        textContentColor = sem.textPrimary,
+        iconContentColor = sem.cancel,
         icon = {
             Icon(
                 imageVector = Icons.Rounded.Security,
@@ -728,6 +737,9 @@ fun ProtectedPartitionDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        titleContentColor = sem.danger,
+        textContentColor = sem.textPrimary,
+        iconContentColor = sem.danger,
         icon = {
             Icon(
                 imageVector = Icons.Rounded.Lock,
@@ -784,6 +796,7 @@ fun ProtectedPartitionDialog(
                     textStyle = MaterialTheme.typography.labelMedium.copy(
                         fontFamily = JetBrainsMonoFontFamily
                     ),
+                    colors = mtkTextFieldColors(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("protected_partition_input")
@@ -796,7 +809,7 @@ fun ProtectedPartitionDialog(
                 enabled = matched,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = sem.danger,
-                    contentColor = Color.White
+                    contentColor = contrastForeground(sem.danger)
                 ),
                 modifier = Modifier.testTag("protected_partition_confirm_button")
             ) {
@@ -825,6 +838,9 @@ fun PreFlashConfirmDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        titleContentColor = sem.textPrimary,
+        textContentColor = sem.textPrimary,
+        iconContentColor = sem.ok,
         icon = {
             Icon(
                 imageVector = Icons.Rounded.Security,

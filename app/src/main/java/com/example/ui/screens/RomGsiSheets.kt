@@ -64,6 +64,9 @@ import com.example.core.rom.InstallPlan
 import com.example.core.rom.InstallStepStatus
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalTelemetryColors
+import com.example.ui.theme.contrastForeground
+import com.example.ui.theme.mtkSwitchColors
+import com.example.ui.theme.mtkTextFieldColors
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -81,7 +84,8 @@ fun ReviewInstallPlanSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainer
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        contentColor = sem.textPrimary
     ) {
         Column(
             modifier = Modifier
@@ -261,6 +265,7 @@ fun ReviewInstallPlanSheet(
                         Switch(
                             checked = plan.cleanFlashWipe,
                             onCheckedChange = onCleanFlashToggle,
+                            colors = mtkSwitchColors(if (plan.cleanFlashWipe) sem.danger else MaterialTheme.colorScheme.primary),
                             modifier = Modifier.testTag("review_clean_flash_switch")
                         )
                     }
@@ -273,6 +278,7 @@ fun ReviewInstallPlanSheet(
                             placeholder = { Text("WIPE USERDATA") },
                             singleLine = true,
                             isError = wipeConfirmationText.isNotEmpty() && !wipeConfirmed,
+                            colors = mtkTextFieldColors(),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("wipe_userdata_confirm_input")
@@ -293,12 +299,13 @@ fun ReviewInstallPlanSheet(
                 ) {
                     Text("Cancel")
                 }
+                val btnBg = if (plan.cleanFlashWipe) sem.danger else sem.blue
                 Button(
                     onClick = onExecute,
                     enabled = wipeConfirmed,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (plan.cleanFlashWipe) sem.danger else sem.blue,
-                        contentColor = Color.White
+                        containerColor = btnBg,
+                        contentColor = contrastForeground(btnBg)
                     ),
                     modifier = Modifier
                         .weight(1.4f)
@@ -440,9 +447,12 @@ fun AddLogicalActionDialog(
     var sizeText by remember { mutableStateOf("0") }
     var deleteInstead by remember { mutableStateOf(false) }
 
+    val sem = LocalTelemetryColors.current
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        titleContentColor = sem.textPrimary,
+        textContentColor = sem.textPrimary,
         title = {
             Text("Logical Partition Action", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         },
@@ -453,6 +463,7 @@ fun AddLogicalActionDialog(
                     onValueChange = { name = it },
                     label = { Text("Partition name") },
                     singleLine = true,
+                    colors = mtkTextFieldColors(),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Row(
@@ -460,8 +471,12 @@ fun AddLogicalActionDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Delete instead of resize", style = MaterialTheme.typography.bodySmall)
-                    Switch(checked = deleteInstead, onCheckedChange = { deleteInstead = it })
+                    Text("Delete instead of resize", style = MaterialTheme.typography.bodySmall, color = sem.textPrimary)
+                    Switch(
+                        checked = deleteInstead,
+                        onCheckedChange = { deleteInstead = it },
+                        colors = mtkSwitchColors()
+                    )
                 }
                 if (!deleteInstead) {
                     OutlinedTextField(
@@ -469,6 +484,7 @@ fun AddLogicalActionDialog(
                         onValueChange = { sizeText = it.filter { ch -> ch.isDigit() } },
                         label = { Text("New size in bytes (0 to shrink)") },
                         singleLine = true,
+                        colors = mtkTextFieldColors(),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }

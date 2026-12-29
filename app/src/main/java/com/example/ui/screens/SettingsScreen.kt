@@ -90,6 +90,8 @@ import com.example.ui.components.MtkSurfaceCard
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalTelemetryColors
 import com.example.ui.theme.MtkThemeBackdrop
+import com.example.ui.theme.contrastForeground
+import com.example.ui.theme.mtkSwitchColors
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -273,6 +275,7 @@ fun SettingsScreen(
                                     tick()
                                     onDynamicColorChange(it)
                                 },
+                                colors = mtkSwitchColors(),
                                 modifier = Modifier.testTag("settings_dynamic_color_switch")
                             )
                         }
@@ -350,7 +353,11 @@ fun SettingsScreen(
 
                 MtkSurfaceCard {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("Corner Radius", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = "Corner Radius",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = sem.textPrimary
+                        )
                         SegmentedEnumRow(
                             options = CornerScale.entries,
                             selected = appearance.cornerScale,
@@ -361,7 +368,11 @@ fun SettingsScreen(
                             }
                         )
 
-                        Text("Layout Density", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = "Layout Density",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = sem.textPrimary
+                        )
                         SegmentedEnumRow(
                             options = LayoutDensity.entries,
                             selected = appearance.density,
@@ -372,7 +383,11 @@ fun SettingsScreen(
                             }
                         )
 
-                        Text("Navigation Bar Style", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = "Navigation Bar Style",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = sem.textPrimary
+                        )
                         SegmentedEnumRow(
                             options = NavBarStyle.entries,
                             selected = appearance.navBarStyle,
@@ -383,7 +398,11 @@ fun SettingsScreen(
                             }
                         )
 
-                        Text("Motion Level", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = "Motion Level",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = sem.textPrimary
+                        )
                         SegmentedEnumRow(
                             options = MotionLevel.entries,
                             selected = appearance.motionLevel,
@@ -402,11 +421,15 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text("Haptic Feedback", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = "Haptic Feedback",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = sem.textPrimary
+                                )
                                 Text(
                                     "Subtle tick on connect, attach, cancel, and tab switch.",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = sem.textSecondary
                                 )
                             }
                             Switch(
@@ -415,6 +438,7 @@ fun SettingsScreen(
                                     onHapticsEnabledChange(it)
                                     if (it) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 },
+                                colors = mtkSwitchColors(),
                                 modifier = Modifier.testTag("settings_haptics_switch")
                             )
                         }
@@ -435,7 +459,11 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Console & Log Font Size", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                text = "Console & Log Font Size",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = sem.textPrimary
+                            )
                             Text(
                                 text = "%.1f sp".format(appearance.logFontScaleSp),
                                 fontFamily = JetBrainsMonoFontFamily,
@@ -454,7 +482,10 @@ fun SettingsScreen(
                             steps = 11,
                             colors = SliderDefaults.colors(
                                 thumbColor = MaterialTheme.colorScheme.primary,
-                                activeTrackColor = MaterialTheme.colorScheme.primary
+                                activeTrackColor = MaterialTheme.colorScheme.primary,
+                                activeTickColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.7f),
+                                inactiveTrackColor = sem.surfaceSubtle,
+                                inactiveTickColor = sem.textMuted.copy(alpha = 0.5f)
                             ),
                             modifier = Modifier.testTag("settings_log_font_slider")
                         )
@@ -502,13 +533,17 @@ fun SettingsScreen(
                                         tint = if (hasAllFilesAccess) sem.okTeal else sem.warning,
                                         modifier = Modifier.size(16.dp)
                                     )
-                                    Text("All Files Access", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        text = "All Files Access",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = sem.textPrimary
+                                    )
                                 }
                                 Text(
                                     text = if (hasAllFilesAccess) "Granted — direct access to Internal, microSD & USB drives"
                                     else "Scoped mode — SAF picker fallback active",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = sem.textSecondary
                                 )
                             }
                             MtkStatusPill(
@@ -545,11 +580,15 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column {
-                                Text("Recent Files History", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = "Recent Files History",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = sem.textPrimary
+                                )
                                 Text(
                                     text = "$recentFilesCount saved shortcut${if (recentFilesCount == 1) "" else "s"}",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = sem.textSecondary
                                 )
                             }
                             OutlinedButton(
@@ -574,11 +613,15 @@ fun SettingsScreen(
                         HorizontalDivider(color = sem.cardBorder.copy(alpha = 0.6f))
 
                         // Auto-handshake Timeout Selector
-                        Text("Auto-Handshake Window", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "Auto-Handshake Window",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = sem.textPrimary
+                        )
                         Text(
                             text = "How long Monitor stays armed waiting for 0E8D:2000 / 0E8D:0003.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = sem.textSecondary
                         )
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -685,13 +728,14 @@ private fun LiveThemePreviewCard(appearance: AppAppearanceState) {
                 Surface(
                     shape = RoundedCornerShape((appearance.cornerScale.radiusDp - 2f).coerceAtLeast(6f).dp),
                     color = accent,
+                    contentColor = contrastForeground(accent),
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(
                         text = "Primary Action",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimary,
+                        color = contrastForeground(accent),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
@@ -773,7 +817,7 @@ private fun AccentSwatchItem(
                 Icon(
                     imageVector = Icons.Rounded.Check,
                     contentDescription = "Selected ${preset.label}",
-                    tint = Color.White,
+                    tint = contrastForeground(preset.color),
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -800,9 +844,10 @@ private fun VisualSkinPreviewCard(
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = if (selected) accent.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceContainer,
+        contentColor = sem.textPrimary,
         border = BorderStroke(if (selected) 2.dp else 1.dp, borderColor),
         modifier = Modifier
-            .width(126.dp)
+            .width(138.dp)
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .testTag("skin_card_${skin.name.lowercase()}")
@@ -917,9 +962,9 @@ private fun VisualSkinPreviewCard(
             }
             Text(
                 text = skin.subtitle,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp),
+                color = sem.textSecondary,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }

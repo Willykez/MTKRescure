@@ -798,6 +798,8 @@ private fun MtkRescueApp(
         AlertDialog(
             onDismissRequest = { showDaInfoDialog = false },
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            titleContentColor = sem.textPrimary,
+            textContentColor = sem.textPrimary,
             title = {
                 Text(
                     text = "External DA & Signing Info",
@@ -922,6 +924,8 @@ private fun MtkRescueApp(
         AlertDialog(
             onDismissRequest = viewModel::dismissVbmetaPatch,
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            titleContentColor = sem.textPrimary,
+            textContentColor = sem.textPrimary,
             title = {
                 Text("Confirm vbmeta Temp Patch", style = MaterialTheme.typography.titleMedium)
             },
@@ -958,6 +962,8 @@ private fun MtkRescueApp(
         AlertDialog(
             onDismissRequest = viewModel::dismissDangerLock,
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            titleContentColor = sem.danger,
+            textContentColor = sem.textPrimary,
             title = {
                 Text(
                     text = "DANGER: Bootloader Relock",
