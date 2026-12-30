@@ -38,7 +38,7 @@ import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Smartphone
-import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -518,7 +518,7 @@ fun InAppFileBrowserSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(Icons.Rounded.Sort, contentDescription = "Sort files", modifier = Modifier.size(16.dp), tint = sem.blue)
+                            Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Sort files", modifier = Modifier.size(16.dp), tint = sem.blue)
                             Text(sortMode.label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
                         }
                     }

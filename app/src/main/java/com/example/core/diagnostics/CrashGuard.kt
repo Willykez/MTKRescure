@@ -137,6 +137,7 @@ object CrashGuard {
             appendLine("App Version: $appVersionLabel")
             appendLine("Android API: ${Build.VERSION.SDK_INT} (${Build.VERSION.RELEASE ?: "?"})")
             appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})")
+            @Suppress("DEPRECATION")
             appendLine("Thread: ${thread.name} (id=${thread.id})")
             appendLine("Last Active Stage: $stage")
             appendLine("Last Attempt: $attempt")

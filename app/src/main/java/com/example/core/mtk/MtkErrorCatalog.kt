@@ -249,6 +249,7 @@ class MtkErrorCatalog(private val storageFile: File) {
                                 name = "CODE_${MtkErrorEntry.formatCode(code)}",
                                 description = rawVal
                             )
+                            null -> continue
                             else -> continue
                         }
                         if (out.size >= MAX_ENTRIES) {

@@ -1008,7 +1008,7 @@ fun RomGsiScreen(
                                             Text("Metadata", maxLines = 1, fontSize = 12.sp)
                                         }
                                     }
-                                    if (state.romZipUri?.scheme == "file" && !state.romZipUri.path.isNullOrBlank()) {
+                                    if (state.romZipUri.scheme == "file" && !state.romZipUri.path.isNullOrBlank()) {
                                         OutlinedButton(
                                             onClick = { showPayloadInspector = true },
                                             modifier = Modifier

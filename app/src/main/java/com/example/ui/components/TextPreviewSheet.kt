@@ -32,7 +32,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material.icons.rounded.WrapText
+import androidx.compose.material.icons.automirrored.rounded.WrapText
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -328,7 +328,7 @@ fun TextPreviewSheet(
                     }
                     IconButton(onClick = { wrapLines = !wrapLines }) {
                         Icon(
-                            Icons.Rounded.WrapText,
+                            Icons.AutoMirrored.Rounded.WrapText,
                             contentDescription = "Toggle wrap",
                             tint = if (wrapLines) sem.blue else sem.textSecondary
                         )
