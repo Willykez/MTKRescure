@@ -18,8 +18,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.core.settings.VisualSkin
-import com.example.ui.theme.LocalAppearanceTokens
 
 @Composable
 fun MtkSectionHeader(
@@ -30,16 +28,10 @@ fun MtkSectionHeader(
     trailing: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val tokens = LocalAppearanceTokens.current
-    val verticalPad = when (tokens.state.visualSkin) {
-        VisualSkin.ONE_UI_SPACIOUS -> 6.dp
-        VisualSkin.COMPACT_BENCH -> 2.dp
-        else -> 4.dp
-    }
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = verticalPad, horizontal = 2.dp),
+            .padding(vertical = 4.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {

@@ -75,11 +75,8 @@ import kotlinx.coroutines.CompletableDeferred
 import com.example.core.settings.AccentPreset
 import com.example.core.settings.AppAppearanceState
 import com.example.core.settings.AppPreferences
-import com.example.core.settings.CornerScale
 import com.example.core.settings.HandshakeTimeoutOption
-import com.example.core.settings.LayoutDensity
 import com.example.core.settings.MotionLevel
-import com.example.core.settings.NavBarStyle
 import com.example.core.settings.ThemeMode
 import com.example.core.settings.VisualSkin
 import com.example.core.storage.BrowserFileEntry
@@ -1180,9 +1177,6 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
     fun setThemeMode(mode: ThemeMode) = appPreferences.setThemeMode(mode)
     fun setAccentPreset(preset: AccentPreset) = appPreferences.setAccentPreset(preset)
     fun setVisualSkin(skin: VisualSkin) = appPreferences.setVisualSkin(skin)
-    fun setNavBarStyle(style: NavBarStyle) = appPreferences.setNavBarStyle(style)
-    fun setCornerScale(scale: CornerScale) = appPreferences.setCornerScale(scale)
-    fun setLayoutDensity(density: LayoutDensity) = appPreferences.setDensity(density)
     fun setLogFontScaleSp(sp: Float) = appPreferences.setLogFontScaleSp(sp)
     fun setMotionLevel(level: MotionLevel) = appPreferences.setMotionLevel(level)
     fun setHapticsEnabled(enabled: Boolean) = appPreferences.setHapticsEnabled(enabled)

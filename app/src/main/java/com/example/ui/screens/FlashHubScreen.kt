@@ -1,45 +1,29 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.MedicalServices
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.core.model.BootControlStatus
 import com.example.core.model.DeviceMode
 import com.example.core.model.OperationState
 import com.example.core.model.ScatterFilter
 import com.example.core.model.ScatterFlashMode
 import com.example.core.root.BootImageInfo
-import com.example.ui.theme.LocalTelemetryColors
+import com.example.ui.components.DaAuthSheet
+import com.example.ui.components.DaAuthSheetProps
+import com.example.ui.components.DaAuthSummaryRow
+import com.example.ui.components.LiquidSegmentedSwitch
+import com.example.ui.theme.LOCKED_HORIZONTAL_GUTTER_DP
 import com.example.ui.viewmodel.FastbootUiState
 import com.example.ui.viewmodel.RomGsiUiState
 import com.example.ui.viewmodel.ScatterUiState
@@ -107,7 +91,7 @@ fun FlashHubScreen(
     onDismissExecutionCard: () -> Unit,
     onCancelOp: () -> Unit,
     onDismissStatus: () -> Unit,
-    onOpenRescueGuide: () -> Unit = {},
+    daAuthProps: DaAuthSheetProps = DaAuthSheetProps(),
     onOpenSideloadShortcut: () -> Unit = {},
     rootStockImage: BootImageInfo? = null,
     rootPatchedImage: BootImageInfo? = null,
@@ -118,60 +102,31 @@ fun FlashHubScreen(
     onFlashRootPatchedToActiveSlot: (String, File, String?) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
-    val sem = LocalTelemetryColors.current
     var modeTab by rememberSaveable { mutableIntStateOf(0) } // 0=Single, 1=Scatter, 2=A/B, 3=ROM / GSI
+    var showDaAuthSheet by remember { mutableStateOf(false) }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Horizontally scrollable mode chips so nothing clips even at 360dp
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+        Column(
+            modifier = Modifier.padding(
+                start = LOCKED_HORIZONTAL_GUTTER_DP,
+                end = LOCKED_HORIZONTAL_GUTTER_DP,
+                top = 6.dp,
+                bottom = 4.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            listOf("Single", "Scatter", "A/B", "ROM / GSI").forEachIndexed { idx, label ->
-                val active = modeTab == idx
-                Surface(
-                    modifier = Modifier
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { modeTab = idx }
-                        .testTag("flash_mode_tab_$idx"),
-                    color = if (active) sem.blueContainer else sem.bottomBarBg,
-                    border = BorderStroke(
-                        1.dp,
-                        if (active) sem.blue.copy(alpha = 0.75f) else sem.cardBorder
-                    ),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                        modifier = Modifier.padding(horizontal = 16.dp)
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            color = if (active) sem.blue else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-            IconButton(
-                onClick = onOpenRescueGuide,
-                modifier = Modifier.testTag("flash_rescue_guide_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MedicalServices,
-                    contentDescription = "Open Safety Rescue Guide",
-                    tint = sem.okTeal
-                )
-            }
+            LiquidSegmentedSwitch(
+                labels = listOf("Single", "Scatter", "A/B", "ROM / GSI"),
+                selectedIndex = modeTab,
+                onSelectIndex = { modeTab = it },
+                testTagPrefix = "flash_mode_tab",
+                solidActivePill = true
+            )
+
+            DaAuthSummaryRow(
+                props = daAuthProps,
+                onClick = { showDaAuthSheet = true }
+            )
         }
 
         when (modeTab) {
@@ -269,5 +224,16 @@ fun FlashHubScreen(
                 modifier = Modifier.weight(1f)
             )
         }
+    }
+
+    if (showDaAuthSheet) {
+        DaAuthSheet(
+            props = daAuthProps,
+            deviceMode = deviceMode,
+            operationState = operationState,
+            onCancel = onCancelOp,
+            onDismissStatus = onDismissStatus,
+            onDismiss = { showDaAuthSheet = false }
+        )
     }
 }

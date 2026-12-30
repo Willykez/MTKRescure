@@ -85,6 +85,7 @@ import com.example.core.diagnostics.CrashReportInfo
 import com.example.ui.components.CrashReportBanner
 import com.example.ui.components.LazyListFastScroll
 import com.example.ui.components.LocalBottomBarClearance
+import com.example.ui.components.liquidGlassSurface
 import com.example.ui.theme.LocalTelemetryColors
 import com.example.ui.theme.contrastForeground
 import com.example.ui.theme.mtkTextFieldColors
@@ -105,6 +106,7 @@ fun LogsScreen(
     onDismissCrashReport: () -> Unit = {},
     onExportLogs: () -> Unit,
     onClearLogs: () -> Unit,
+    showInlineToolbar: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val sem = LocalTelemetryColors.current
@@ -404,14 +406,16 @@ fun LogsScreen(
             )
         }
 
-        // Console with Floating Jump-to-Bottom button
+        // Console with Floating Jump-to-Bottom button (high-contrast dense data glass)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .clip(RoundedCornerShape(14.dp))
-                .background(sem.consoleBg)
-                .border(1.dp, sem.cardBorder, RoundedCornerShape(14.dp))
+                .liquidGlassSurface(
+                    shape = RoundedCornerShape(com.example.ui.theme.LOCKED_CARD_CORNER_DP),
+                    containerColor = sem.consoleBg,
+                    denseData = true
+                )
         ) {
             if (filtered.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -477,10 +481,13 @@ fun LogsScreen(
                                     }
                                     Text(
                                         text = content,
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        fontSize = fontSizeSp.sp,
-                                        lineHeight = (fontSizeSp + 4.5f).sp,
-                                        color = if (entry.level == LogLevel.INFO) MaterialTheme.colorScheme.onSurface else accent,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontSize = fontSizeSp.sp,
+                                            lineHeight = (fontSizeSp + 4.5f).sp,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        color = if (entry.level == LogLevel.INFO) sem.textPrimary else accent,
                                         maxLines = if (wrapLines) Int.MAX_VALUE else 1,
                                         softWrap = wrapLines,
                                         modifier = textModifier
@@ -531,7 +538,8 @@ fun LogsScreen(
             )
         }
 
-        // Action Bar: Copy Report, Export .txt, Share, Clear
+        // Action Bar: Copy Report, Export .txt, Share, Clear (omitted when hosted inside ConsoleScreen)
+        if (showInlineToolbar) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -622,6 +630,7 @@ fun LogsScreen(
                 Spacer(modifier = Modifier.width(4.dp))
                 Text("Clear", maxLines = 1, fontSize = 11.sp)
             }
+        }
         }
     }
 }

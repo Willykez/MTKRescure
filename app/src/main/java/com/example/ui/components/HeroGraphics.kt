@@ -47,7 +47,6 @@ import androidx.compose.ui.unit.sp
 import com.example.core.model.DeviceMode
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalTelemetryColors
-import com.example.ui.theme.MtkDaBannerBrush
 import kotlin.math.sin
 
 /**
@@ -256,128 +255,6 @@ fun MonitorHeroCanvas(
                 color = if (mode == DeviceMode.DISCONNECTED) sem.mutedText else glow,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
             )
-        }
-    }
-}
-
-/**
- * Purple-Indigo gradient banner card with custom Canvas stacked-chip illustration for DA & Payload tab.
- */
-@Composable
-fun DaHeroBanner(modifier: Modifier = Modifier) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = Color.Transparent,
-        border = BorderStroke(1.dp, Color(0xFF4338CA).copy(alpha = 0.55f))
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(MtkDaBannerBrush)
-                .padding(horizontal = 16.dp, vertical = 18.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                Canvas(modifier = Modifier.size(width = 88.dp, height = 74.dp)) {
-                    val w = size.width
-                    val h = size.height
-                    val cx = w / 2f
-                    val cy = h / 2f
-
-                    // Soft indigo aura
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(Color(0xFF6366F1).copy(alpha = 0.45f), Color.Transparent),
-                            center = Offset(cx, cy),
-                            radius = h * 0.72f
-                        ),
-                        radius = h * 0.72f,
-                        center = Offset(cx, cy)
-                    )
-
-                    // Helper to draw isometric diamond slab
-                    fun drawSlab(offsetY: Float, fillTop: Color, fillBottom: Color, stroke: Color) {
-                        val halfW = w * 0.38f
-                        val halfH = h * 0.21f
-                        val thickness = 6.dp.toPx()
-                        val midY = cy + offsetY
-
-                        // Side skirt
-                        val side = Path().apply {
-                            moveTo(cx - halfW, midY)
-                            lineTo(cx, midY + halfH)
-                            lineTo(cx + halfW, midY)
-                            lineTo(cx + halfW, midY + thickness)
-                            lineTo(cx, midY + halfH + thickness)
-                            lineTo(cx - halfW, midY + thickness)
-                            close()
-                        }
-                        drawPath(side, color = fillBottom)
-
-                        // Top diamond face
-                        val top = Path().apply {
-                            moveTo(cx, midY - halfH)
-                            lineTo(cx + halfW, midY)
-                            lineTo(cx, midY + halfH)
-                            lineTo(cx - halfW, midY)
-                            close()
-                        }
-                        drawPath(top, color = fillTop)
-                        drawPath(top, color = stroke, style = Stroke(width = 1.6f))
-                    }
-
-                    // Stacked DA layers
-                    drawSlab(
-                        offsetY = 12.dp.toPx(),
-                        fillTop = Color(0xFF1E3A8A),
-                        fillBottom = Color(0xFF172554),
-                        stroke = Color(0xFF38BDF8).copy(alpha = 0.8f)
-                    )
-                    drawSlab(
-                        offsetY = 1.dp.toPx(),
-                        fillTop = Color(0xFF4338CA),
-                        fillBottom = Color(0xFF312E81),
-                        stroke = Color(0xFF818CF8).copy(alpha = 0.9f)
-                    )
-                    drawSlab(
-                        offsetY = (-10).dp.toPx(),
-                        fillTop = Color(0xFF6366F1),
-                        fillBottom = Color(0xFF4F46E5),
-                        stroke = Color(0xFFC4B5FD)
-                    )
-
-                    // Inner glowing die square on top slab
-                    val diePath = Path().apply {
-                        val dY = cy - 10.dp.toPx()
-                        moveTo(cx, dY - 6.dp.toPx())
-                        lineTo(cx + 12.dp.toPx(), dY)
-                        lineTo(cx, dY + 6.dp.toPx())
-                        lineTo(cx - 12.dp.toPx(), dY)
-                        close()
-                    }
-                    drawPath(diePath, color = Color(0xFFA5F3FC).copy(alpha = 0.9f))
-                }
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        text = "Select Your\nDownload Agent",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "Choose a compatible DA binary for your device.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFCBD5E1)
-                    )
-                }
-            }
         }
     }
 }

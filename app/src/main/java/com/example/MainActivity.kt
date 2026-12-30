@@ -91,34 +91,38 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.diagnostics.CrashGuard
 import com.example.core.model.OperationState
+import androidx.activity.SystemBarStyle
+import androidx.compose.foundation.isSystemInDarkTheme
+import com.example.core.settings.ThemeMode
 import com.example.core.settings.AppAppearanceState
 import com.example.core.settings.MotionLevel
-import com.example.core.settings.NavBarStyle
 import com.example.core.settings.VisualSkin
 import com.example.core.storage.BrowserFileEntry
 import com.example.core.storage.FileFilterKind
 import com.example.core.storage.StorageManagerHelper
 import com.example.ui.components.AuthRequiredDialog
 import com.example.ui.components.DaActionAuthDialog
+import com.example.ui.components.DaAuthSheetProps
 import com.example.core.adb.AdbSessionState
 import com.example.ui.components.FloatingTabBar
 import com.example.ui.components.FloatingTabItem
 import com.example.ui.components.InAppFileBrowserSheet
 import com.example.ui.components.LocalBottomBarClearance
+import com.example.ui.components.LocalLiquidGlassBackdrop
 import com.example.ui.components.ModeBadge
 import com.example.ui.components.PreFlashConfirmDialog
 import com.example.ui.components.ProtectedPartitionDialog
 import com.example.ui.components.SafetyRescueSheet
 import com.example.ui.components.TextPreviewSheet
 import com.example.ui.components.SlaChallengeDialog
-import com.example.ui.screens.DaPayloadScreen
+import com.example.ui.components.liquidGlassBackdropSource
+import com.example.ui.components.rememberLiquidGlassBackdrop
+import com.example.ui.screens.ConsoleScreen
 import com.example.ui.screens.FlashHubScreen
-import com.example.ui.screens.LogsScreen
 import com.example.ui.screens.MonitorScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SetupScreen
 import com.example.ui.screens.TargetFilesSheet
-import com.example.ui.screens.TerminalScreen
 import com.example.ui.theme.LocalTelemetryColors
 import com.example.ui.theme.MtkRescueTheme
 import com.example.ui.theme.MtkThemeBackdrop
@@ -134,11 +138,9 @@ private enum class AppNavTab(
     val inactiveIcon: ImageVector,
     val tag: String
 ) {
-    MONITOR(R.string.nav_monitor, R.string.title_usb_telemetry, Icons.Rounded.Monitor, Icons.Outlined.Monitor, "tab_monitor"),
-    DA_FILES(R.string.nav_da_payload, R.string.title_da_payload, Icons.Rounded.Memory, Icons.Outlined.Memory, "tab_da"),
-    FLASH(R.string.nav_fastboot, R.string.title_fastboot_flash, Icons.Rounded.Bolt, Icons.Outlined.Bolt, "tab_fastboot"),
-    TERMINAL(R.string.nav_terminal, R.string.title_terminal, Icons.Rounded.Terminal, Icons.Outlined.Terminal, "tab_terminal"),
-    LOGS(R.string.nav_logs, R.string.title_event_logs, Icons.Rounded.Description, Icons.Outlined.Description, "tab_logs")
+    DEVICE(R.string.nav_device, R.string.title_device, Icons.Rounded.Monitor, Icons.Outlined.Monitor, "tab_device"),
+    FLASH(R.string.nav_flash, R.string.title_flash, Icons.Rounded.Bolt, Icons.Outlined.Bolt, "tab_flash"),
+    CONSOLE(R.string.nav_console, R.string.title_console, Icons.Rounded.Terminal, Icons.Outlined.Terminal, "tab_console")
 }
 
 class MainActivity : ComponentActivity() {
@@ -314,6 +316,21 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             val appearance by viewModel.appearanceState.collectAsStateWithLifecycle()
+            val systemDark = isSystemInDarkTheme()
+            val resolvedDark = when (appearance.themeMode) {
+                ThemeMode.SYSTEM -> systemDark
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK, ThemeMode.AMOLED_BLACK -> true
+            }
+            // Dynamically sync system bar icon polarity so status bar clock is never white-on-white in Light mode
+            LaunchedEffect(resolvedDark) {
+                val barStyle = if (resolvedDark) {
+                    SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+            }
             MtkRescueTheme(appearance = appearance) {
                 MtkRescueApp(
                     viewModel = viewModel,
@@ -396,10 +413,9 @@ private fun MtkRescueApp(
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
     val tabs = AppNavTab.entries
-    var selectedTab by rememberSaveable { mutableStateOf(AppNavTab.MONITOR) }
+    var selectedTab by rememberSaveable { mutableStateOf(AppNavTab.DEVICE) }
     var showSettingsScreen by rememberSaveable { mutableStateOf(false) }
     var showSetupScreen by rememberSaveable { mutableStateOf(false) }
-    var showDaInfoDialog by rememberSaveable { mutableStateOf(false) }
     var autoScrollLogs by rememberSaveable { mutableStateOf(true) }
     var insertedTerminalToken by remember { mutableStateOf<String?>(null) }
     var floatingNavHeightDp by remember { mutableStateOf(88.dp) }
@@ -498,10 +514,9 @@ private fun MtkRescueApp(
         }
     }
 
-    val isFloatingNav = appearance.navBarStyle == NavBarStyle.FLOATING_PILL
-    val isGlass = appearance.visualSkin == VisualSkin.TRANSLUCENT_GLASS
+    val isIosGlass = appearance.visualSkin == VisualSkin.IOS_LIQUID_GLASS
     val allowMotion = appearance.motionLevel == MotionLevel.FULL
-    val bottomBarClearance = if (isFloatingNav) floatingNavHeightDp else 0.dp
+    val bottomBarClearance = floatingNavHeightDp
 
     if (!appearance.hasCompletedSetup || showSetupScreen) {
         SetupScreen(
@@ -519,370 +534,280 @@ private fun MtkRescueApp(
         appearance = appearance,
         extraBottomPadding = bottomBarClearance
     ) {
-    androidx.compose.runtime.CompositionLocalProvider(
-        LocalBottomBarClearance provides bottomBarClearance
-    ) {
-    MtkThemeBackdrop {
-        Box(modifier = Modifier.fillMaxSize()) {
-            Scaffold(
-                containerColor = Color.Transparent,
-                topBar = {
-                    TopAppBar(
-                        colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = Color.Transparent,
-                            scrolledContainerColor = sem.bottomBarBg.copy(alpha = if (isGlass) 0.72f else 0.94f)
-                        ),
-                        title = {
-                            Text(
-                                text = stringResource(selectedTab.titleRes),
-                                style = MaterialTheme.typography.titleLarge.copy(
-                                    fontWeight = FontWeight.Bold
+        val backdrop = rememberLiquidGlassBackdrop()
+        androidx.compose.runtime.CompositionLocalProvider(
+            LocalBottomBarClearance provides bottomBarClearance,
+            LocalLiquidGlassBackdrop provides backdrop
+        ) {
+            MtkThemeBackdrop {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    // Main scrollable content source recorded into live optical backdrop (never includes floating chrome!)
+                    Scaffold(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .liquidGlassBackdropSource(backdrop),
+                        containerColor = Color.Transparent,
+                        topBar = {
+                            TopAppBar(
+                                colors = TopAppBarDefaults.topAppBarColors(
+                                    containerColor = Color.Transparent,
+                                    scrolledContainerColor = sem.bottomBarBg.copy(alpha = if (isIosGlass) 0.70f else 0.92f)
                                 ),
-                                color = MaterialTheme.colorScheme.onBackground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        actions = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                modifier = Modifier.padding(end = 2.dp)
-                            ) {
-                                ModeBadge(mode = snapshot.mode, isConnected = snapshot.isConnected)
-                                when (selectedTab) {
-                                    AppNavTab.DA_FILES -> {
-                                        IconButton(
-                                            onClick = { showDaInfoDialog = true },
-                                            modifier = Modifier.testTag("open_da_info_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Info,
-                                                contentDescription = "DA and Signing Information",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
-                                    }
-                                    AppNavTab.LOGS -> {
-                                        IconButton(
-                                            onClick = { autoScrollLogs = !autoScrollLogs },
-                                            modifier = Modifier.testTag("toggle_log_autoscroll_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = if (autoScrollLogs) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                                contentDescription = if (autoScrollLogs) "Pause log auto-scroll" else "Resume log auto-scroll",
-                                                tint = if (autoScrollLogs) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = viewModel::clearLogs,
-                                            modifier = Modifier.testTag("clear_logs_topbar_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.DeleteSweep,
-                                                contentDescription = "Clear live logs",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
-                                    }
-                                    else -> Unit
-                                }
-                                IconButton(
-                                    onClick = {
-                                        if (appearance.hapticsEnabled) {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        }
-                                        showSettingsScreen = true
-                                    },
-                                    modifier = Modifier.testTag("open_settings_sheet_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Settings,
-                                        contentDescription = "Open Settings & Appearance",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-                        }
-                    )
-                },
-                bottomBar = {
-                    if (!isFloatingNav) {
-                        Column {
-                            HorizontalDivider(
-                                thickness = 1.dp,
-                                color = sem.bottomBarDivider
-                            )
-                            NavigationBar(
-                                windowInsets = WindowInsets.navigationBars,
-                                containerColor = sem.bottomBarBg.copy(alpha = if (isGlass) 0.78f else 1f),
-                                tonalElevation = 0.dp
-                            ) {
-                                tabs.forEach { tab ->
-                                    val active = selectedTab == tab
-                                    val labelText = stringResource(tab.labelRes)
-                                    NavigationBarItem(
-                                        selected = active,
-                                        onClick = {
-                                            if (selectedTab != tab && appearance.hapticsEnabled) {
-                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            }
-                                            selectedTab = tab
-                                        },
-                                        colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = MaterialTheme.colorScheme.primary,
-                                            selectedTextColor = MaterialTheme.colorScheme.primary,
-                                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                title = {
+                                    Text(
+                                        text = stringResource(selectedTab.titleRes),
+                                        style = MaterialTheme.typography.titleLarge.copy(
+                                            fontWeight = FontWeight.Bold
                                         ),
-                                        icon = {
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                actions = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        modifier = Modifier.padding(end = 4.dp)
+                                    ) {
+                                        ModeBadge(mode = snapshot.mode, isConnected = snapshot.isConnected)
+                                        IconButton(
+                                            onClick = {
+                                                if (appearance.hapticsEnabled) {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                                showSettingsScreen = true
+                                            },
+                                            modifier = Modifier.testTag("open_settings_sheet_button")
+                                        ) {
                                             Icon(
-                                                imageVector = if (active) tab.activeIcon else tab.inactiveIcon,
-                                                contentDescription = labelText
+                                                imageVector = Icons.Rounded.Settings,
+                                                contentDescription = "Open Settings",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(21.dp)
                                             )
-                                        },
-                                        label = {
-                                            Text(
-                                                text = labelText,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        },
-                                        modifier = Modifier.testTag(tab.tag)
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                    ) { innerPadding ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(innerPadding)
+                        ) {
+                            Crossfade(
+                                targetState = selectedTab,
+                                animationSpec = tween(if (allowMotion) 180 else 0),
+                                label = "tab_crossfade"
+                            ) { tab ->
+                                when (tab) {
+                                    AppNavTab.DEVICE -> MonitorScreen(
+                                        snapshot = snapshot,
+                                        telemetry = telemetry,
+                                        stepper = stepper,
+                                        daProtocolLabel = daProtocolLabel,
+                                        storageLabel = storageLabel,
+                                        operationState = opState,
+                                        attemptSummary = attemptSummary,
+                                        frozenTransferNote = lastTransferDetail,
+                                        autoHandshakeArmed = autoHandshakeArmed,
+                                        armedAttachCycle = armedAttachCycle,
+                                        unreadCrashReport = unreadCrashReport,
+                                        onDismissCrashReport = viewModel::dismissCrashReport,
+                                        onConnectHandshake = viewModel::connectAndHandshake,
+                                        onProbePreloader = viewModel::probePreloaderToFastboot,
+                                        onCancel = { viewModel.cancelActiveOperation(reason = "Cancelled from Device") },
+                                        onDisconnect = viewModel::disconnectUsb,
+                                        onRescan = viewModel::rescanUsb,
+                                        onDismissStatus = viewModel::dismissOperationError,
+                                        onOpenRescueGuide = viewModel::openSafetyRescue,
+                                        onOpenTargetFiles = { viewModel.openTargetFiles() },
+                                        fastbootVars = fastbootState.vars,
+                                        maxDownloadSizeBytes = fastbootState.maxDownloadSizeBytes,
+                                        onReadGetvarAll = viewModel::readFastbootVars
+                                    )
+                                    AppNavTab.FLASH -> FlashHubScreen(
+                                        fastbootState = fastbootState,
+                                        scatterState = scatterState,
+                                        bootControlState = bootControlState,
+                                        romGsiState = romGsiState,
+                                        deviceMode = snapshot.mode,
+                                        isConnected = snapshot.isConnected,
+                                        operationState = opState,
+                                        frozenTransferNote = lastTransferDetail,
+                                        onPickImage = { viewModel.openFileBrowser(FileBrowserTarget.FLASH_IMAGE) },
+                                        onPickScatterFolder = onPickScatterFolder,
+                                        onPickScatterFile = { viewModel.openFileBrowser(FileBrowserTarget.SCATTER_FILE) },
+                                        onSelectBasePartition = viewModel::setBasePartition,
+                                        onSelectSlot = viewModel::setSlotSuffix,
+                                        onCustomPartitionChange = viewModel::setCustomPartition,
+                                        onDataSafeModeChange = viewModel::setDataSafeMode,
+                                        onVbmetaToggle = viewModel::setVbmetaDisableVerityNote,
+                                        onBootImage = { viewModel.requestBootImage() },
+                                        onFlashSingle = viewModel::requestFlashSelectedPartition,
+                                        onErasePartition = viewModel::requestErasePartition,
+                                        onReadGetvarAll = viewModel::readFastbootVars,
+                                        onRebootCommand = viewModel::rebootFastboot,
+                                        onToggleAdvanced = viewModel::setAdvancedUnlocked,
+                                        onScatterModeChange = viewModel::setScatterMode,
+                                        onFirmwareUpgradeToggle = viewModel::setFirmwareUpgradeUnlocked,
+                                        onScatterFilterChange = viewModel::setScatterFilter,
+                                        onScatterSearchChange = viewModel::setScatterSearch,
+                                        onScatterTogglePartition = viewModel::toggleScatterPartition,
+                                        onScatterSelectRecommended = viewModel::selectRecommendedScatter,
+                                        onScatterClearSelection = viewModel::clearScatterSelection,
+                                        onScatterReviewFlash = viewModel::requestScatterReview,
+                                        onScatterDismissReview = viewModel::dismissScatterReview,
+                                        onScatterConfirmFlash = viewModel::confirmScatterReviewAndFlash,
+                                        onRefreshBootControl = viewModel::refreshBootControl,
+                                        onSetSlotActive = viewModel::setSlotActive,
+                                        onPickGsiImage = { viewModel.openFileBrowser(FileBrowserTarget.GSI_IMAGE) },
+                                        onClearGsiImage = viewModel::clearGsiImage,
+                                        onDecompressGsiGzip = viewModel::decompressGsiGzip,
+                                        onComputeGsiSha256 = viewModel::computeGsiSha256,
+                                        onGsiTargetSlotChange = viewModel::setGsiTargetSlot,
+                                        onRunGsiPreflight = viewModel::runGsiPreflight,
+                                        onPickRomVbmeta = { viewModel.openFileBrowser(FileBrowserTarget.ROM_VBMETA) },
+                                        onClearRomVbmeta = viewModel::clearRomVbmeta,
+                                        onToggleAvbVerity = viewModel::setAvbDisableVerity,
+                                        onToggleAvbVerification = viewModel::setAvbDisableVerification,
+                                        onRebootFastbootd = { viewModel.rebootFastboot("reboot-fastboot") },
+                                        onAddOrUpdateLogicalAction = viewModel::addOrUpdateLogicalAction,
+                                        onRemoveLogicalAction = viewModel::removeLogicalAction,
+                                        onOpenReviewGsiPlan = viewModel::openReviewGsiPlan,
+                                        onPickRomFolder = onPickRomFolderSaf,
+                                        onToggleRomFolderImage = viewModel::toggleRomFolderImage,
+                                        onToggleUnlockRedFolder = viewModel::setUnlockRedFolderImages,
+                                        onOpenReviewRomFolderPlan = viewModel::openReviewRomFolderPlan,
+                                        onPickRomZip = { viewModel.openFileBrowser(FileBrowserTarget.ROM_ZIP) },
+                                        onExportDeviceVars = onExportDeviceVars,
+                                        onSetReviewCleanFlash = viewModel::setReviewCleanFlash,
+                                        onExecuteReviewPlan = viewModel::executeReviewPlan,
+                                        onDismissReviewPlan = viewModel::dismissReviewPlan,
+                                        onDismissExecutionCard = viewModel::dismissExecutionCard,
+                                        onCancelOp = { viewModel.cancelActiveOperation(reason = "Cancelled from Flash tab") },
+                                        onDismissStatus = viewModel::dismissOperationError,
+                                        daAuthProps = DaAuthSheetProps(
+                                            daInspection = daInspection,
+                                            daParams = daParams,
+                                            targetConfig = telemetry.targetConfig,
+                                            authFile = authFile,
+                                            certFile = certFile,
+                                            preloaderFile = preloaderFile,
+                                            bromPayloadFile = bromPayloadFile,
+                                            bromPayloadAddrHex = bromPayloadAddrHex,
+                                            xflashMap = xflashMap,
+                                            xmlV6Schema = xmlV6Schema,
+                                            activeDaProtocol = activeDaProtocol,
+                                            daStorageInfo = daStorageInfo,
+                                            authInspection = authInspection,
+                                            certInspection = certInspection,
+                                            authHistory = authHistory,
+                                            slaKeyringCount = slaKeyringCount,
+                                            onPickDa = { viewModel.openFileBrowser(FileBrowserTarget.DA_BIN) },
+                                            onPickAuth = { viewModel.openFileBrowser(FileBrowserTarget.AUTH_FILE) },
+                                            onPickCert = onPickCert,
+                                            onPickPreloader = onPickPreloader,
+                                            onPickPayload = onPickPayload,
+                                            onClearDa = viewModel::clearDaFile,
+                                            onClearAuth = viewModel::clearAuthFile,
+                                            onClearCert = viewModel::clearCertFile,
+                                            onClearPreloader = viewModel::clearPreloaderFile,
+                                            onSelectDaEntry = viewModel::selectDaEntry,
+                                            onUpdateDaParams = viewModel::updateDaParams,
+                                            onUpdatePayloadAddr = viewModel::updateBromPayloadAddr,
+                                            onSendDa = { viewModel.requestDaAction(DaActionType.SEND_DA) },
+                                            onJumpDa = { viewModel.requestDaAction(DaActionType.JUMP_DA) },
+                                            onQueryDaInfo = viewModel::queryActiveDaInfo,
+                                            onSendAuth = { viewModel.requestDaAction(DaActionType.SEND_AUTH) },
+                                            onSendCert = { viewModel.requestDaAction(DaActionType.SEND_CERT) },
+                                            onSendEmiViaDa = viewModel::sendOptionalEmiViaDa,
+                                            onUploadPayload = viewModel::executeUploadBromPayload,
+                                            onImportXFlashJson = viewModel::importXFlashJson,
+                                            onExportXFlashJson = viewModel::exportXFlashJson,
+                                            onResetXFlashMap = viewModel::resetXFlashMap,
+                                            onImportXmlV6Json = viewModel::importXmlV6Schema,
+                                            onExportXmlV6Json = viewModel::exportXmlV6Schema,
+                                            onResetXmlV6Schema = viewModel::resetXmlV6Schema,
+                                            onClearAuthHistory = viewModel::clearAuthHistory,
+                                            onImportSlaKeyring = onImportSlaKeyring,
+                                            onClearSlaKeyring = viewModel::clearSlaKeyring
+                                        ),
+                                        onOpenSideloadShortcut = { viewModel.openTargetFiles() },
+                                        rootStockImage = rootStockImage,
+                                        rootPatchedImage = rootPatchedImage,
+                                        onPickRootStockImage = { viewModel.openFileBrowser(FileBrowserTarget.ROOT_STOCK_IMAGE) },
+                                        onPickRootPatchedImage = { viewModel.openFileBrowser(FileBrowserTarget.ROOT_PATCHED_IMAGE) },
+                                        onPushRootStockToAdb = { f -> viewModel.pushFileToRemote(f, "/sdcard/Download") },
+                                        onBootRootPatchedTemp = viewModel::bootRootPatchedTemp,
+                                        onFlashRootPatchedToActiveSlot = viewModel::flashRootPatchedToActiveSlot
+                                    )
+                                    AppNavTab.CONSOLE -> ConsoleScreen(
+                                        snapshot = snapshot,
+                                        fastbootVars = fastbootState.vars,
+                                        terminalLines = terminalLines,
+                                        terminalHistory = terminalHistory,
+                                        attachedFiles = attachedTerminalFiles,
+                                        cwd = terminalCwd,
+                                        operationState = opState,
+                                        insertedToken = insertedTerminalToken,
+                                        onConsumeInsertedToken = { insertedTerminalToken = null },
+                                        onExecuteCommand = viewModel::executeTerminalCommand,
+                                        onClearTerminal = viewModel::clearTerminal,
+                                        onOpenFileBrowser = { viewModel.openFileBrowser(FileBrowserTarget.TERMINAL) },
+                                        onRemoveAttachedFile = viewModel::removeTerminalFile,
+                                        onCancelRunning = { viewModel.cancelActiveOperation(reason = "Cancelled from Console") },
+                                        onRescanUsb = viewModel::rescanUsb,
+                                        onRebootCommand = viewModel::rebootFastboot,
+                                        adbAwaitingAuthMessage = (adbState as? AdbSessionState.AwaitingAuth)?.message,
+                                        logEntries = logs,
+                                        attemptEntries = attemptLogs,
+                                        attemptSummary = attemptSummary,
+                                        attemptHistory = attemptHistory,
+                                        frozenTransferNote = lastTransferDetail,
+                                        autoScrollEnabled = autoScrollLogs,
+                                        onToggleAutoScroll = { autoScrollLogs = !autoScrollLogs },
+                                        exportTextProvider = viewModel::exportFullLogText,
+                                        exportAttemptReportProvider = viewModel::exportAttemptReportText,
+                                        unreadCrashReport = unreadCrashReport,
+                                        onDismissCrashReport = viewModel::dismissCrashReport,
+                                        onExportLogs = onExportLogs,
+                                        onClearLogs = viewModel::clearLogs
                                     )
                                 }
                             }
                         }
                     }
-                }
-            ) { innerPadding ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                ) {
-                    Crossfade(
-                        targetState = selectedTab,
-                        animationSpec = tween(if (allowMotion) 180 else 0),
-                        label = "tab_crossfade"
-                    ) { tab ->
-                        when (tab) {
-                        AppNavTab.MONITOR -> MonitorScreen(
-                            snapshot = snapshot,
-                            telemetry = telemetry,
-                            stepper = stepper,
-                            daProtocolLabel = daProtocolLabel,
-                            storageLabel = storageLabel,
-                            operationState = opState,
-                            attemptSummary = attemptSummary,
-                            frozenTransferNote = lastTransferDetail,
-                            autoHandshakeArmed = autoHandshakeArmed,
-                            armedAttachCycle = armedAttachCycle,
-                            unreadCrashReport = unreadCrashReport,
-                            onDismissCrashReport = viewModel::dismissCrashReport,
-                            onConnectHandshake = viewModel::connectAndHandshake,
-                            onProbePreloader = viewModel::probePreloaderToFastboot,
-                            onCancel = { viewModel.cancelActiveOperation(reason = "Cancelled from Monitor") },
-                            onDisconnect = viewModel::disconnectUsb,
-                            onRescan = viewModel::rescanUsb,
-                            onDismissStatus = viewModel::dismissOperationError,
-                            onOpenRescueGuide = viewModel::openSafetyRescue,
-                            onOpenTargetFiles = { viewModel.openTargetFiles() }
-                        )
-                        AppNavTab.DA_FILES -> DaPayloadScreen(
-                            daInspection = daInspection,
-                            daParams = daParams,
-                            targetConfig = telemetry.targetConfig,
-                            authFile = authFile,
-                            certFile = certFile,
-                            preloaderFile = preloaderFile,
-                            bromPayloadFile = bromPayloadFile,
-                            bromPayloadAddrHex = bromPayloadAddrHex,
-                            xflashMap = xflashMap,
-                            deviceMode = snapshot.mode,
-                            operationState = opState,
-                            onPickDa = { viewModel.openFileBrowser(FileBrowserTarget.DA_BIN) },
-                            onPickAuth = { viewModel.openFileBrowser(FileBrowserTarget.AUTH_FILE) },
-                            onPickCert = onPickCert,
-                            onPickPreloader = onPickPreloader,
-                            onPickPayload = onPickPayload,
-                            onClearDa = viewModel::clearDaFile,
-                            onClearAuth = viewModel::clearAuthFile,
-                            onClearPreloader = viewModel::clearPreloaderFile,
-                            onSelectDaEntry = viewModel::selectDaEntry,
-                            onUpdateDaParams = viewModel::updateDaParams,
-                            onUpdatePayloadAddr = viewModel::updateBromPayloadAddr,
-                            onSendDa = { viewModel.requestDaAction(DaActionType.SEND_DA) },
-                            onJumpDa = { viewModel.requestDaAction(DaActionType.JUMP_DA) },
-                            onSendAuth = { viewModel.requestDaAction(DaActionType.SEND_AUTH) },
-                            onSendCert = { viewModel.requestDaAction(DaActionType.SEND_CERT) },
-                            onUploadPayload = viewModel::executeUploadBromPayload,
-                            onImportXFlashJson = viewModel::importXFlashJson,
-                            onExportXFlashJson = viewModel::exportXFlashJson,
-                            onResetXFlashMap = viewModel::resetXFlashMap,
-                            onCancel = { viewModel.cancelActiveOperation(reason = "Cancelled from DA tab") },
-                            onDismissStatus = viewModel::dismissOperationError,
-                            xmlV6Schema = xmlV6Schema,
-                            activeDaProtocol = activeDaProtocol,
-                            daStorageInfo = daStorageInfo,
-                            authInspection = authInspection,
-                            certInspection = certInspection,
-                            authHistory = authHistory,
-                            onQueryDaInfo = viewModel::queryActiveDaInfo,
-                            onSendEmiViaDa = viewModel::sendOptionalEmiViaDa,
-                            onImportXmlV6Json = viewModel::importXmlV6Schema,
-                            onExportXmlV6Json = viewModel::exportXmlV6Schema,
-                            onResetXmlV6Schema = viewModel::resetXmlV6Schema,
-                            onClearAuthHistory = viewModel::clearAuthHistory,
-                            slaKeyringCount = slaKeyringCount,
-                            onImportSlaKeyring = onImportSlaKeyring,
-                            onClearSlaKeyring = viewModel::clearSlaKeyring
-                        )
-                        AppNavTab.FLASH -> FlashHubScreen(
-                            fastbootState = fastbootState,
-                            scatterState = scatterState,
-                            bootControlState = bootControlState,
-                            romGsiState = romGsiState,
-                            deviceMode = snapshot.mode,
-                            isConnected = snapshot.isConnected,
-                            operationState = opState,
-                            frozenTransferNote = lastTransferDetail,
-                            onPickImage = { viewModel.openFileBrowser(FileBrowserTarget.FLASH_IMAGE) },
-                            onPickScatterFolder = onPickScatterFolder,
-                            onPickScatterFile = { viewModel.openFileBrowser(FileBrowserTarget.SCATTER_FILE) },
-                            onSelectBasePartition = viewModel::setBasePartition,
-                            onSelectSlot = viewModel::setSlotSuffix,
-                            onCustomPartitionChange = viewModel::setCustomPartition,
-                            onDataSafeModeChange = viewModel::setDataSafeMode,
-                            onVbmetaToggle = viewModel::setVbmetaDisableVerityNote,
-                            onBootImage = { viewModel.requestBootImage() },
-                            onFlashSingle = viewModel::requestFlashSelectedPartition,
-                            onErasePartition = viewModel::requestErasePartition,
-                            onReadGetvarAll = viewModel::readFastbootVars,
-                            onRebootCommand = viewModel::rebootFastboot,
-                            onToggleAdvanced = viewModel::setAdvancedUnlocked,
-                            onScatterModeChange = viewModel::setScatterMode,
-                            onFirmwareUpgradeToggle = viewModel::setFirmwareUpgradeUnlocked,
-                            onScatterFilterChange = viewModel::setScatterFilter,
-                            onScatterSearchChange = viewModel::setScatterSearch,
-                            onScatterTogglePartition = viewModel::toggleScatterPartition,
-                            onScatterSelectRecommended = viewModel::selectRecommendedScatter,
-                            onScatterClearSelection = viewModel::clearScatterSelection,
-                            onScatterReviewFlash = viewModel::requestScatterReview,
-                            onScatterDismissReview = viewModel::dismissScatterReview,
-                            onScatterConfirmFlash = viewModel::confirmScatterReviewAndFlash,
-                            onRefreshBootControl = viewModel::refreshBootControl,
-                            onSetSlotActive = viewModel::setSlotActive,
-                            onPickGsiImage = { viewModel.openFileBrowser(FileBrowserTarget.GSI_IMAGE) },
-                            onClearGsiImage = viewModel::clearGsiImage,
-                            onDecompressGsiGzip = viewModel::decompressGsiGzip,
-                            onComputeGsiSha256 = viewModel::computeGsiSha256,
-                            onGsiTargetSlotChange = viewModel::setGsiTargetSlot,
-                            onRunGsiPreflight = viewModel::runGsiPreflight,
-                            onPickRomVbmeta = { viewModel.openFileBrowser(FileBrowserTarget.ROM_VBMETA) },
-                            onClearRomVbmeta = viewModel::clearRomVbmeta,
-                            onToggleAvbVerity = viewModel::setAvbDisableVerity,
-                            onToggleAvbVerification = viewModel::setAvbDisableVerification,
-                            onRebootFastbootd = { viewModel.rebootFastboot("reboot-fastboot") },
-                            onAddOrUpdateLogicalAction = viewModel::addOrUpdateLogicalAction,
-                            onRemoveLogicalAction = viewModel::removeLogicalAction,
-                            onOpenReviewGsiPlan = viewModel::openReviewGsiPlan,
-                            onPickRomFolder = onPickRomFolderSaf,
-                            onToggleRomFolderImage = viewModel::toggleRomFolderImage,
-                            onToggleUnlockRedFolder = viewModel::setUnlockRedFolderImages,
-                            onOpenReviewRomFolderPlan = viewModel::openReviewRomFolderPlan,
-                            onPickRomZip = { viewModel.openFileBrowser(FileBrowserTarget.ROM_ZIP) },
-                            onExportDeviceVars = onExportDeviceVars,
-                            onSetReviewCleanFlash = viewModel::setReviewCleanFlash,
-                            onExecuteReviewPlan = viewModel::executeReviewPlan,
-                            onDismissReviewPlan = viewModel::dismissReviewPlan,
-                            onDismissExecutionCard = viewModel::dismissExecutionCard,
-                            onCancelOp = { viewModel.cancelActiveOperation(reason = "Cancelled from Flash tab") },
-                            onDismissStatus = viewModel::dismissOperationError,
-                            onOpenRescueGuide = viewModel::openSafetyRescue,
-                            onOpenSideloadShortcut = { viewModel.openTargetFiles() },
-                            rootStockImage = rootStockImage,
-                            rootPatchedImage = rootPatchedImage,
-                            onPickRootStockImage = { viewModel.openFileBrowser(FileBrowserTarget.ROOT_STOCK_IMAGE) },
-                            onPickRootPatchedImage = { viewModel.openFileBrowser(FileBrowserTarget.ROOT_PATCHED_IMAGE) },
-                            onPushRootStockToAdb = { f -> viewModel.pushFileToRemote(f, "/sdcard/Download") },
-                            onBootRootPatchedTemp = viewModel::bootRootPatchedTemp,
-                            onFlashRootPatchedToActiveSlot = viewModel::flashRootPatchedToActiveSlot
-                        )
-                        AppNavTab.TERMINAL -> TerminalScreen(
-                            snapshot = snapshot,
-                            fastbootVars = fastbootState.vars,
-                            lines = terminalLines,
-                            history = terminalHistory,
-                            attachedFiles = attachedTerminalFiles,
-                            cwd = terminalCwd,
-                            operationState = opState,
-                            insertedToken = insertedTerminalToken,
-                            onConsumeInsertedToken = { insertedTerminalToken = null },
-                            onExecuteCommand = viewModel::executeTerminalCommand,
-                            onClearTerminal = viewModel::clearTerminal,
-                            onOpenFileBrowser = { viewModel.openFileBrowser(FileBrowserTarget.TERMINAL) },
-                            onRemoveAttachedFile = viewModel::removeTerminalFile,
-                            onCancelRunning = { viewModel.cancelActiveOperation(reason = "Cancelled from Terminal") },
-                            onRescanUsb = viewModel::rescanUsb,
-                            onRebootCommand = viewModel::rebootFastboot,
-                            adbAwaitingAuthMessage = (adbState as? AdbSessionState.AwaitingAuth)?.message,
-                            onOpenTargetFiles = { viewModel.openTargetFiles() }
-                        )
-                        AppNavTab.LOGS -> LogsScreen(
-                            entries = logs,
-                            attemptEntries = attemptLogs,
-                            attemptSummary = attemptSummary,
-                            attemptHistory = attemptHistory,
-                            frozenTransferNote = lastTransferDetail,
-                            autoScrollEnabled = autoScrollLogs,
-                            exportTextProvider = viewModel::exportFullLogText,
-                            exportAttemptReportProvider = viewModel::exportAttemptReportText,
-                            unreadCrashReport = unreadCrashReport,
-                            onDismissCrashReport = viewModel::dismissCrashReport,
-                            onExportLogs = onExportLogs,
-                            onClearLogs = viewModel::clearLogs
+
+                    // Always-on optical Floating Pill Navigation Bar (3 unified tabs: Device | Flash | Console)
+                    val floatingItems = tabs.map { tab ->
+                        FloatingTabItem(
+                            id = tab.name,
+                            label = stringResource(tab.labelRes),
+                            activeIcon = tab.activeIcon,
+                            inactiveIcon = tab.inactiveIcon,
+                            testTag = tab.tag
                         )
                     }
-                }
-            }
-        }
-
-            // Liquid-Glass Floating Pill Navigation Bar with spring indicator & live clearance measurement
-            if (isFloatingNav) {
-                val floatingItems = tabs.map { tab ->
-                    FloatingTabItem(
-                        id = tab.name,
-                        label = stringResource(tab.labelRes),
-                        activeIcon = tab.activeIcon,
-                        inactiveIcon = tab.inactiveIcon,
-                        testTag = tab.tag
+                    FloatingTabBar(
+                        items = floatingItems,
+                        selectedIndex = tabs.indexOf(selectedTab).coerceAtLeast(0),
+                        onSelectIndex = { idx ->
+                            val next = tabs.getOrNull(idx) ?: return@FloatingTabBar
+                            selectedTab = next
+                        },
+                        onClearanceMeasured = { measured ->
+                            if (floatingNavHeightDp != measured) {
+                                floatingNavHeightDp = measured
+                            }
+                        },
+                        modifier = Modifier.align(Alignment.BottomCenter)
                     )
                 }
-                FloatingTabBar(
-                    items = floatingItems,
-                    selectedIndex = tabs.indexOf(selectedTab).coerceAtLeast(0),
-                    onSelectIndex = { idx ->
-                        val next = tabs.getOrNull(idx) ?: return@FloatingTabBar
-                        selectedTab = next
-                    },
-                    onClearanceMeasured = { measured ->
-                        if (floatingNavHeightDp != measured) {
-                            floatingNavHeightDp = measured
-                        }
-                    },
-                    modifier = Modifier.align(Alignment.BottomCenter)
-                )
             }
         }
-    }
-    }
     }
 
     AnimatedVisibility(
@@ -898,9 +823,6 @@ private fun MtkRescueApp(
             onDynamicColorChange = viewModel::setDynamicColor,
             onAccentPresetChange = viewModel::setAccentPreset,
             onVisualSkinChange = viewModel::setVisualSkin,
-            onNavBarStyleChange = viewModel::setNavBarStyle,
-            onCornerScaleChange = viewModel::setCornerScale,
-            onDensityChange = viewModel::setLayoutDensity,
             onLogFontScaleChange = viewModel::setLogFontScaleSp,
             onMotionLevelChange = viewModel::setMotionLevel,
             onHapticsEnabledChange = viewModel::setHapticsEnabled,
@@ -934,38 +856,6 @@ private fun MtkRescueApp(
                 showSetupScreen = true
             },
             onClose = { showSettingsScreen = false }
-        )
-    }
-
-    if (showDaInfoDialog) {
-        AlertDialog(
-            onDismissRequest = { showDaInfoDialog = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-            titleContentColor = sem.textPrimary,
-            textContentColor = sem.textPrimary,
-            title = {
-                Text(
-                    text = "External DA & Signing Info",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-                )
-            },
-            text = {
-                Text(
-                    text = "MtkRescue never bundles or fabricates proprietary Download Agents, exploit payloads, or signing keys.\n\n" +
-                        "Select your own real DA binary (.bin) via Android's document picker. If target_config reports DAA (0x04) or SLA (0x02), " +
-                        "Preloader/BROM will reject unsigned DAs unless a vendor-signed DA or matching .auth / certificate file is provided.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = { showDaInfoDialog = false },
-                    modifier = Modifier.testTag("dismiss_da_info_button")
-                ) {
-                    Text("Got it")
-                }
-            }
         )
     }
 

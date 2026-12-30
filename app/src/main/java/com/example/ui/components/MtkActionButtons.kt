@@ -1,7 +1,13 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,18 +23,21 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.core.settings.VisualSkin
+import com.example.core.settings.MotionLevel
 import com.example.ui.theme.LocalAppearanceTokens
 import com.example.ui.theme.LocalTelemetryColors
 import com.example.ui.theme.contrastForeground
@@ -46,11 +55,17 @@ fun MtkPrimaryActionButton(
     val sem = LocalTelemetryColors.current
     val tokens = LocalAppearanceTokens.current
     val haptics = LocalHapticFeedback.current
-    val cornerDp = (tokens.cardCornerDp - 2.dp).coerceAtLeast(8.dp)
-    val shape = RoundedCornerShape(cornerDp)
-    val buttonHeight = if (tokens.state.visualSkin == VisualSkin.COMPACT_BENCH) 48.dp else 52.dp
+    val allowMotion = tokens.state.motionLevel == MotionLevel.FULL
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled && allowMotion) 0.97f else 1f,
+        animationSpec = if (allowMotion) spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium) else snap(),
+        label = "primary_btn_scale"
+    )
+    val shape = RoundedCornerShape(18.dp)
     val resolvedBrush = if (!enabled) {
-        SolidColor(sem.slateButton)
+        SolidColor(sem.slateButton.copy(alpha = 0.65f))
     } else {
         brush ?: Brush.horizontalGradient(
             listOf(MaterialTheme.colorScheme.primary, sem.indigo)
@@ -60,7 +75,11 @@ fun MtkPrimaryActionButton(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(buttonHeight)
+            .height(52.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clip(shape)
             .background(resolvedBrush)
     ) {
@@ -72,6 +91,7 @@ fun MtkPrimaryActionButton(
                 onClick()
             },
             enabled = enabled,
+            interactionSource = interactionSource,
             shape = shape,
             colors = ButtonDefaults.buttonColors(
                 containerColor = Color.Transparent,
@@ -108,9 +128,15 @@ fun MtkSecondaryActionButton(
     val sem = LocalTelemetryColors.current
     val tokens = LocalAppearanceTokens.current
     val haptics = LocalHapticFeedback.current
-    val cornerDp = (tokens.cardCornerDp - 2.dp).coerceAtLeast(8.dp)
-    val shape = RoundedCornerShape(cornerDp)
-    val buttonHeight = if (tokens.state.visualSkin == VisualSkin.COMPACT_BENCH) 48.dp else 50.dp
+    val allowMotion = tokens.state.motionLevel == MotionLevel.FULL
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled && allowMotion) 0.97f else 1f,
+        animationSpec = if (allowMotion) spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium) else snap(),
+        label = "secondary_btn_scale"
+    )
+    val shape = RoundedCornerShape(18.dp)
     val fg = accentColor ?: MaterialTheme.colorScheme.onSurface
     val border = accentColor?.copy(alpha = 0.55f) ?: sem.cardBorder
 
@@ -122,6 +148,7 @@ fun MtkSecondaryActionButton(
             onClick()
         },
         enabled = enabled,
+        interactionSource = interactionSource,
         shape = shape,
         border = BorderStroke(1.dp, if (enabled) border else sem.cardBorder.copy(alpha = 0.5f)),
         colors = ButtonDefaults.outlinedButtonColors(
@@ -131,7 +158,11 @@ fun MtkSecondaryActionButton(
         ),
         modifier = modifier
             .fillMaxWidth()
-            .height(buttonHeight)
+            .height(50.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
     ) {
         if (icon != null) {
             Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -159,8 +190,7 @@ fun MtkDangerActionButton(
     val sem = LocalTelemetryColors.current
     val tokens = LocalAppearanceTokens.current
     val haptics = LocalHapticFeedback.current
-    val cornerDp = (tokens.cardCornerDp - 2.dp).coerceAtLeast(8.dp)
-    val shape = RoundedCornerShape(cornerDp)
+    val shape = RoundedCornerShape(18.dp)
     val accent = if (warningTone) sem.warning else sem.danger
     val container = if (warningTone) sem.warningContainer else sem.dangerContainer
 

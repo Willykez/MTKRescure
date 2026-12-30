@@ -12,12 +12,12 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,7 +47,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -72,17 +71,17 @@ import com.example.core.model.AttemptStatus
 import com.example.core.model.DeviceMode
 import com.example.core.model.OperationState
 import com.example.core.model.formatByteSize
-import com.example.core.storage.StorageManagerHelper
-import com.example.ui.components.FastbootGaugeCanvas
-import com.example.ui.components.OperationStatusBanner
-import com.example.ui.components.TelemetryCard
-import com.example.ui.components.TelemetryKeyValue
-import com.example.ui.theme.JetBrainsMonoFontFamily
-import com.example.ui.theme.LocalAppearanceTokens
 import com.example.core.state.OpAction
 import com.example.core.state.OpGate
-import com.example.core.usb.UsbTransport
-import com.example.ui.components.OpGateReasonLine
+import com.example.core.storage.StorageManagerHelper
+import com.example.ui.components.FastbootGaugeCanvas
+import com.example.ui.components.LiquidGlassCard
+import com.example.ui.components.LocalBottomBarClearance
+import com.example.ui.components.OperationStatusBanner
+import com.example.ui.components.TelemetryKeyValue
+import com.example.ui.theme.ContrastVerifier
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalAppearanceTokens
 import com.example.ui.theme.LocalTelemetryColors
 import com.example.ui.theme.MtkEmerald
 import com.example.ui.theme.MtkEmeraldActionBrush
@@ -132,6 +131,7 @@ fun FastbootScreen(
     modifier: Modifier = Modifier
 ) {
     val sem = LocalTelemetryColors.current
+    val tokens = LocalAppearanceTokens.current
     val isRunning = operationState is OperationState.Running
     val isCancelled = operationState is OperationState.Failed && operationState.error.status == AttemptStatus.CANCELLED
     val isError = operationState is OperationState.Failed && operationState.error.status != AttemptStatus.CANCELLED
@@ -154,6 +154,7 @@ fun FastbootScreen(
         )
 
     val activeProgress = state.progress
+    val showProgress = isRunning || (activeProgress != null && !frozenTransferNote.isNullOrBlank())
     val ratio = activeProgress?.let {
         if (it.totalBytes > 0L) (it.sentBytes.toFloat() / it.totalBytes).coerceIn(0f, 1f) else null
     }
@@ -162,31 +163,24 @@ fun FastbootScreen(
         (remainMb / activeProgress.speedMBps).toLong().coerceAtLeast(0L)
     } else null
 
-    val modePillColor = when (deviceMode) {
-        DeviceMode.FASTBOOT, DeviceMode.FASTBOOTD -> sem.okTeal
-        DeviceMode.PRELOADER, DeviceMode.BROM -> sem.warning
-        else -> sem.danger
-    }
     val unlockedVal = state.vars["unlocked"] ?: "—"
     val slotVal = state.vars["current-slot"]?.let { "_${it.removePrefix("_")}" } ?: "—"
     val maxDlLabel = maxDl?.let { formatByteSize(it) } ?: "—"
-    val flashEnabled = state.pickedImage != null && (!state.dataSafeMode || !targetIsProtected)
+    val bottomPad = 14.dp + maxOf(tokens.extraBottomPadding, LocalBottomBarClearance.current)
 
-    val tokens = LocalAppearanceTokens.current
-    val bottomPad = 10.dp + tokens.extraBottomPadding
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = tokens.horizontalGutterDp,
             end = tokens.horizontalGutterDp,
-            top = 10.dp,
+            top = 8.dp,
             bottom = bottomPad
         ),
         verticalArrangement = Arrangement.spacedBy(tokens.sectionSpacingDp)
     ) {
-        // Show glowing circular gauge ONLY while actively transferring; otherwise compact live status header
-        item {
-            if (isRunning) {
+        // Active transfer gauge OR live compact Fastboot vars strip when connected (zero duplicate DISCONNECTED card)
+        if (isRunning) {
+            item {
                 FastbootGaugeCanvas(
                     progressFraction = ratio,
                     isRunning = true,
@@ -196,117 +190,39 @@ fun FastbootScreen(
                     title = "Transferring…",
                     subtitle = activeProgress?.phase ?: operationState.label
                 )
-            } else {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, if (inFastboot) sem.okTeal.copy(alpha = 0.45f) else sem.cardBorder)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+            }
+        } else if (inFastboot || state.vars.isNotEmpty()) {
+            item {
+                LiquidGlassCard(overridePaddingDp = 12.dp) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                        CompactStatMini("Slot", slotVal, sem.blue, Modifier.weight(1f))
+                        CompactStatMini(
+                            "Unlocked",
+                            unlockedVal,
+                            when {
+                                unlockedVal.equals("yes", true) -> sem.okTeal
+                                unlockedVal.equals("no", true) -> sem.warning
+                                else -> sem.mutedText
+                            },
+                            Modifier.weight(1f)
+                        )
+                        CompactStatMini("Max DL", maxDlLabel, sem.textPrimary, Modifier.weight(1.2f))
+                        TextButton(
+                            onClick = onReadGetvarAll,
+                            enabled = inFastboot,
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("fastboot_header_refresh_vars")
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = modePillColor.copy(alpha = 0.14f),
-                                    border = BorderStroke(1.dp, modePillColor.copy(alpha = 0.55f))
-                                ) {
-                                    Text(
-                                        text = if (inFastboot) deviceMode.label else "DISCONNECTED",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = modePillColor,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                }
-                                Text(
-                                    text = if (inFastboot) "Ready" else "Attach Fastboot",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            TextButton(
-                                onClick = onReadGetvarAll,
-                                enabled = !isRunning && inFastboot,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                modifier = Modifier.testTag("fastboot_header_refresh_vars")
-                            ) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Vars", fontSize = 11.sp)
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            CompactStatusPill("Slot", slotVal, sem.blue, Modifier.weight(1f))
-                            CompactStatusPill(
-                                "Unlocked",
-                                unlockedVal,
-                                when {
-                                    unlockedVal.equals("yes", true) -> sem.okTeal
-                                    unlockedVal.equals("no", true) -> sem.warning
-                                    else -> sem.mutedText
-                                },
-                                Modifier.weight(1f)
-                            )
-                            CompactStatusPill("Max DL", maxDlLabel, MaterialTheme.colorScheme.onSurface, Modifier.weight(1.25f))
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Read Vars", modifier = Modifier.size(16.dp))
                         }
                     }
                 }
-            }
-        }
-
-        // 3-Card Quick Action Row: Boot Image (Temp), Flash Partition, Reboot Menu
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                QuickActionCard(
-                    title = "Boot Image",
-                    subtitle = "Temp RAM",
-                    icon = Icons.Rounded.PlayArrow,
-                    accent = sem.blue,
-                    enabled = !isRunning && state.pickedImage != null,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("quick_boot_image_card"),
-                    onClick = onBootImage
-                )
-                QuickActionCard(
-                    title = "Flash",
-                    subtitle = resolvedTarget.take(12),
-                    icon = Icons.Rounded.Bolt,
-                    accent = sem.okTeal,
-                    enabled = !isRunning && flashEnabled,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("quick_flash_card"),
-                    onClick = onFlash
-                )
-                QuickActionCard(
-                    title = "Reboot",
-                    subtitle = "Power menu",
-                    icon = Icons.Rounded.PowerSettingsNew,
-                    accent = sem.warning,
-                    enabled = !isRunning && inFastboot,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("quick_reboot_menu_card"),
-                    onClick = { showRebootMenu = true }
-                )
             }
         }
 
@@ -320,105 +236,92 @@ fun FastbootScreen(
             }
         }
 
-        // Compact Image File Picker Card
+        // Concise Image Picker Card
         item {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(1.dp, sem.cardBorder)
-            ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = state.pickedImage?.name ?: "No .img file selected",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = if (state.pickedImage != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = state.pickedImage?.let {
-                                    buildString {
-                                        append(formatByteSize(it.size))
-                                        magic?.let { m -> append(" • ${m.badge}") }
-                                        sparse?.let { s -> append(" • ${s.format.label}") }
-                                    }
-                                } ?: "Tap to browse storage or use SAF fallback",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = JetBrainsMonoFontFamily,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = onPickImage,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, sem.cardBorder),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = sem.slateButton,
-                                contentColor = MaterialTheme.colorScheme.onSurface
-                            ),
-                            modifier = Modifier.testTag("pick_image_button")
-                        ) {
-                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(".img", maxLines = 1)
-                        }
-                    }
-                    if (magicMismatchWarning != null) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.WarningAmber,
-                                contentDescription = "Header warning",
-                                tint = sem.warning,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = magicMismatchWarning,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = sem.warning
-                            )
-                        }
-                    }
-                    if (exceedsMaxDl) {
+            LiquidGlassCard(overridePaddingDp = 14.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Warning: exceeds max-download-size (${formatByteSize(maxDl)})",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = sem.warning
+                            text = state.pickedImage?.name ?: "Select .img",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (state.pickedImage != null) sem.textPrimary else sem.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
+                        if (state.pickedImage != null) {
+                            Text(
+                                text = buildString {
+                                    append(formatByteSize(state.pickedImage.size))
+                                    magic?.let { m -> append(" · ${m.badge}") }
+                                    sparse?.let { s -> append(" · ${s.format.label}") }
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                color = sem.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
+                    OutlinedButton(
+                        onClick = onPickImage,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, sem.cardBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = sem.slateButton,
+                            contentColor = sem.textPrimary
+                        ),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("pick_image_button")
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (state.pickedImage != null) "Change" else ".img", maxLines = 1)
+                    }
+                }
+                if (magicMismatchWarning != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(Icons.Rounded.WarningAmber, contentDescription = "Header warning", tint = sem.warning, modifier = Modifier.size(14.dp))
+                        Text(magicMismatchWarning, style = MaterialTheme.typography.labelSmall, color = sem.warning)
+                    }
+                }
+                if (exceedsMaxDl) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Exceeds Max DL (${formatByteSize(maxDl)})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = sem.warning
+                    )
                 }
             }
         }
 
-        // Target Partition Card (safe partitions only on main card; protected inside View All)
+        // Partition Selector Card
         item {
-            TelemetryCard(
-                title = "Target Partition",
-                borderColor = sem.cardBorder,
-                trailing = {
-                    Text(
-                        text = "View All",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = sem.blue,
+            LiquidGlassCard(overridePaddingDp = 14.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Partition", style = MaterialTheme.typography.titleSmall, color = sem.textPrimary)
+                    TextButton(
+                        onClick = { showViewAllSheet = true },
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { showViewAllSheet = true }
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .height(48.dp)
                             .testTag("view_all_partitions_link")
-                    )
+                    ) {
+                        Text("View All", color = MaterialTheme.colorScheme.primary)
+                    }
                 }
-            ) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -436,32 +339,25 @@ fun FastbootScreen(
                     }
                 }
                 if (state.useCustomPartition && state.customPartition.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "Custom target: $resolvedTarget${if (targetIsProtected) " (PROTECTED)" else ""}",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = JetBrainsMonoFontFamily,
+                        text = "$resolvedTarget${if (targetIsProtected) " (PROTECTED)" else ""}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
                         color = if (targetIsProtected) sem.danger else sem.blue
                     )
                 }
             }
         }
 
-        // DATA-SAFE MODE ACTIVE • USERDATA PROTECTED Emerald Card
+        // Data-Safe Mode card (fixed semantic Emerald)
         item {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                color = if (state.dataSafeMode) sem.okContainer else MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(
-                    1.dp,
-                    if (state.dataSafeMode) sem.ok.copy(alpha = 0.55f) else sem.cardBorder
-                )
+            LiquidGlassCard(
+                containerColor = if (state.dataSafeMode) sem.okContainer else null,
+                borderColor = if (state.dataSafeMode) sem.ok.copy(alpha = 0.55f) else sem.cardBorder,
+                overridePaddingDp = 14.dp
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -469,24 +365,19 @@ fun FastbootScreen(
                         imageVector = Icons.Rounded.Security,
                         contentDescription = null,
                         tint = if (state.dataSafeMode) sem.okTeal else sem.mutedText,
-                        modifier = Modifier.size(26.dp)
+                        modifier = Modifier.size(22.dp)
                     )
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (state.dataSafeMode) "DATA-SAFE MODE ACTIVE • USERDATA PROTECTED"
-                            else "DATA-SAFE GUARD PAUSED",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontFamily = MaterialTheme.typography.titleSmall.fontFamily,
+                            text = "Data-Safe Mode",
+                            style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = if (state.dataSafeMode) sem.okTeal else sem.warning
                         )
                         Text(
-                            text = "Flashing restricted to boot / vendor_boot / recovery / vbmeta",
+                            text = if (state.dataSafeMode) "Protects userdata" else "Guard paused",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = sem.textSecondary
                         )
                     }
                     Switch(
@@ -499,52 +390,49 @@ fun FastbootScreen(
             }
         }
 
-        // Progress Section (real values only; clean idle readout when not flashing)
-        item {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                val pct = ratio?.let { (it * 100f).toInt() }
-                val progressHeading = when {
-                    activeProgress != null && !frozenTransferNote.isNullOrBlank() && !isRunning -> frozenTransferNote
-                    activeProgress != null -> "Flashing $resolvedTarget: ${pct ?: 0}% • ${formatByteSize(activeProgress.sentBytes)} / ${formatByteSize(activeProgress.totalBytes)}"
-                    else -> "No active transfer • Target: $resolvedTarget"
-                }
-                Text(
-                    text = progressHeading,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = JetBrainsMonoFontFamily,
-                    color = if (!frozenTransferNote.isNullOrBlank() && !isRunning) sem.warning
-                    else MaterialTheme.colorScheme.onSurface
-                )
-                LinearProgressIndicator(
-                    progress = { ratio ?: 0f },
-                    color = if (!frozenTransferNote.isNullOrBlank() && !isRunning) sem.warning else sem.okTeal,
-                    trackColor = sem.cardBorder,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(7.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                )
-                val speedLine = when {
-                    activeProgress != null && activeProgress.formattedSummary.isNotBlank() -> activeProgress.formattedSummary
-                    activeProgress != null && activeProgress.speedMBps > 0.0 -> {
-                        val eta = remainingSec?.let { s -> " • %d:%02d remaining".format(s / 60, s % 60) } ?: ""
-                        "%.1f MB/s%s".format(activeProgress.speedMBps, eta)
+        // Progress bar strictly hidden when idle
+        if (showProgress && activeProgress != null) {
+            item {
+                LiquidGlassCard(denseData = true, overridePaddingDp = 12.dp) {
+                    val pct = ratio?.let { (it * 100f).toInt() }
+                    val progressHeading = when {
+                        !frozenTransferNote.isNullOrBlank() && !isRunning -> frozenTransferNote
+                        else -> "Flashing $resolvedTarget · ${pct ?: 0}% · ${formatByteSize(activeProgress.sentBytes)} / ${formatByteSize(activeProgress.totalBytes)}"
                     }
-                    else -> "USB streaming buffer: 64 KiB chunks"
+                    Text(
+                        text = progressHeading,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                        color = if (!frozenTransferNote.isNullOrBlank() && !isRunning) sem.warning else sem.textPrimary
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(
+                        progress = { ratio ?: 0f },
+                        color = if (!frozenTransferNote.isNullOrBlank() && !isRunning) sem.warning else sem.okTeal,
+                        trackColor = sem.cardBorder,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                    )
+                    if (activeProgress.formattedSummary.isNotBlank() || activeProgress.speedMBps > 0.0) {
+                        Spacer(Modifier.height(4.dp))
+                        val speedLine = if (activeProgress.formattedSummary.isNotBlank()) {
+                            activeProgress.formattedSummary
+                        } else {
+                            val eta = remainingSec?.let { s -> " · %d:%02d left".format(s / 60, s % 60) } ?: ""
+                            "%.1f MB/s%s".format(activeProgress.speedMBps, eta)
+                        }
+                        Text(
+                            text = speedLine,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                            color = sem.textSecondary
+                        )
+                    }
                 }
-                Text(
-                    text = speedLine,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = JetBrainsMonoFontFamily,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
         }
 
-        // Full-width stacked action buttons
+        // Single Primary Flash Button + Compact Secondary Row (Boot Image, Reboot / Fastbootd)
         item {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -553,7 +441,7 @@ fun FastbootScreen(
                 if (isRunning) {
                     Button(
                         onClick = onCancel,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = sem.warningContainer,
                             contentColor = sem.warning
@@ -565,8 +453,8 @@ fun FastbootScreen(
                             .testTag("fastboot_stop_cancel_button")
                     ) {
                         Icon(Icons.Rounded.Cancel, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("STOP / CANCEL FLASH", fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Cancel Flash", fontWeight = FontWeight.Bold)
                     }
                 } else {
                     val unlockedState = state.vars["unlocked"]?.lowercase()?.let {
@@ -589,7 +477,7 @@ fun FastbootScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(52.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .background(
                                 if (flashGate.isAllowed) MtkEmeraldActionBrush
                                 else androidx.compose.ui.graphics.SolidColor(sem.slateButton)
@@ -598,7 +486,7 @@ fun FastbootScreen(
                         Button(
                             onClick = onFlash,
                             enabled = flashGate.isAllowed,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Color.Transparent,
                                 contentColor = contrastForeground(MtkEmerald),
@@ -610,58 +498,64 @@ fun FastbootScreen(
                                 .testTag("flash_partition_button")
                         ) {
                             Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(Modifier.width(6.dp))
                             Text(
-                                text = "FLASH PARTITION",
+                                text = "Flash $resolvedTarget",
                                 style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
-                    OpGateReasonLine(gate = flashGate)
                 }
 
-                val rebootGate = OpGate.evaluate(
-                    action = OpAction.REBOOT_FASTBOOTD,
-                    deviceMode = deviceMode,
-                    isBusy = isRunning
-                )
-                OutlinedButton(
-                    onClick = { onRebootCommand("reboot-fastboot") },
-                    enabled = rebootGate.isAllowed,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, sem.cardBorder),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        disabledContentColor = sem.textMuted
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .testTag("reboot_reboot_fastboot_chip")
+                // Compact Secondary Row: Boot Image & Reboot / Fastbootd
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = "REBOOT TO FASTBOOTD",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    OutlinedButton(
+                        onClick = onBootImage,
+                        enabled = !isRunning && state.pickedImage != null,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, sem.cardBorder),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("quick_boot_image_card")
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Boot Image", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = { showRebootMenu = true },
+                        enabled = !isRunning && inFastboot,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, sem.cardBorder),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("quick_reboot_menu_card")
+                    ) {
+                        Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Reboot", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
-                OpGateReasonLine(gate = rebootGate)
             }
         }
-
-        item { Spacer(modifier = Modifier.height(6.dp)) }
     }
 
-    // "View All" Bottom Sheet: slot selectors, scatter, getvar:all, reboot options, locked protected partitions
+    // "View All" Bottom Sheet
     if (showViewAllSheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         var eraseTarget by remember { mutableStateOf("") }
         ModalBottomSheet(
             onDismissRequest = { showViewAllSheet = false },
             sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            containerColor = if (tokens.isAmoled) Color(0xFF0A0F18) else MaterialTheme.colorScheme.surfaceContainerLow,
             contentColor = sem.textPrimary
         ) {
             Column(
@@ -671,12 +565,11 @@ fun FastbootScreen(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("All Partitions & Fastboot Tools", style = MaterialTheme.typography.headlineSmall)
+                Text("All Partitions", style = MaterialTheme.typography.headlineSmall)
 
-                // Slot selector
-                Text("Active Slot Suffix", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Slot Suffix", style = MaterialTheme.typography.labelMedium, color = sem.textSecondary)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("_a" to "Slot A (_a)", "_b" to "Slot B (_b)", "" to "No suffix").forEach { (suffix, label) ->
+                    listOf("_a" to "_a", "_b" to "_b", "" to "None").forEach { (suffix, label) ->
                         FilterChip(
                             selected = !state.useCustomPartition && state.selectedSlot == suffix,
                             onClick = { onSelectSlot(suffix) },
@@ -685,11 +578,10 @@ fun FastbootScreen(
                     }
                 }
 
-                // Custom partition & Scatter
                 OutlinedTextField(
                     value = state.customPartition,
                     onValueChange = onCustomPartitionChange,
-                    label = { Text("Custom Partition Override") },
+                    label = { Text("Custom Partition") },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
                     colors = mtkTextFieldColors(),
@@ -701,12 +593,13 @@ fun FastbootScreen(
                     onClick = onPickScatter,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .height(48.dp)
                         .testTag("pick_scatter_button")
                 ) {
                     Text(state.scatterSummary ?: "Select Scatter (.txt / .xml)", maxLines = 1)
                 }
 
-                // Locked Protected Partitions (userdata, metadata, preloader)
+                // Protected partitions
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
@@ -722,17 +615,8 @@ fun FastbootScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(Icons.Rounded.Lock, contentDescription = null, tint = sem.danger, modifier = Modifier.size(16.dp))
-                            Text(
-                                text = "Protected Partitions (Locked)",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = sem.danger
-                            )
+                            Text("Protected", style = MaterialTheme.typography.titleSmall, color = sem.danger)
                         }
-                        Text(
-                            text = "Tap to trigger typed-name confirmation guard. Never flashed directly in Data-Safe Mode.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf("userdata", "metadata", "preloader").forEach { part ->
                                 OutlinedButton(
@@ -745,10 +629,12 @@ fun FastbootScreen(
                                     border = BorderStroke(1.dp, sem.danger.copy(alpha = 0.65f)),
                                     shape = RoundedCornerShape(8.dp),
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                    modifier = Modifier.testTag("protected_chip_$part")
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("protected_chip_$part")
                                 ) {
                                     Icon(Icons.Rounded.Lock, contentDescription = null, tint = sem.danger, modifier = Modifier.size(14.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Spacer(Modifier.width(4.dp))
                                     Text(part, color = sem.danger, fontFamily = JetBrainsMonoFontFamily, fontSize = 12.sp)
                                 }
                             }
@@ -756,17 +642,13 @@ fun FastbootScreen(
                     }
                 }
 
-                // vbmeta reminder toggle
                 if (resolvedTarget.startsWith("vbmeta")) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("vbmeta Disable Verity Reminder", style = MaterialTheme.typography.titleSmall)
-                            Text("Logs byte 0x7B patching note before flash.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                        Text("vbmeta Disable Verity Note", style = MaterialTheme.typography.titleSmall)
                         Switch(
                             checked = state.vbmetaDisableVerityNote,
                             onCheckedChange = onVbmetaToggle,
@@ -777,44 +659,42 @@ fun FastbootScreen(
 
                 HorizontalDivider(color = sem.cardBorder)
 
-                // getvar:all table
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Fastboot Variables (getvar:all)", style = MaterialTheme.typography.titleSmall)
+                    Text("Fastboot Variables", style = MaterialTheme.typography.titleSmall)
                     TextButton(
                         onClick = onReadGetvarAll,
-                        enabled = !isRunning,
+                        enabled = !isRunning && inFastboot,
                         modifier = Modifier.testTag("read_getvar_all_button")
                     ) {
                         Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
+                        Spacer(Modifier.width(4.dp))
                         Text("Read")
                     }
                 }
                 if (state.vars.isEmpty()) {
-                    Text("No variables read yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("None read", style = MaterialTheme.typography.bodySmall, color = sem.textSecondary)
                 } else {
                     state.vars.entries.take(16).forEach { (k, v) ->
                         TelemetryKeyValue(k, v, valueColor = sem.brom)
                     }
                 }
 
-                // Reboot controls
-                Text("Reboot Controls", style = MaterialTheme.typography.titleSmall)
+                Text("Reboot", style = MaterialTheme.typography.titleSmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(
-                        "reboot" to "Reboot",
+                        "reboot" to "System",
                         "reboot-bootloader" to "Bootloader",
-                        "reboot-fastboot" to "fastbootd",
+                        "reboot-fastboot" to "FastbootD",
                         "reboot-recovery" to "Recovery",
                         "powerdown" to "Power Off"
                     ).forEach { (cmd, label) ->
                         FilterChip(
                             selected = false,
-                            enabled = !isRunning,
+                            enabled = !isRunning && inFastboot,
                             onClick = {
                                 showViewAllSheet = false
                                 onRebootCommand(cmd)
@@ -824,7 +704,6 @@ fun FastbootScreen(
                     }
                 }
 
-                // Advanced single-partition erase
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -832,7 +711,7 @@ fun FastbootScreen(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = sem.danger, modifier = Modifier.size(16.dp))
-                        Text("Unlock Single-Partition Erase", style = MaterialTheme.typography.bodySmall, color = sem.danger)
+                        Text("Single-Partition Erase", style = MaterialTheme.typography.bodySmall, color = sem.danger)
                     }
                     Switch(
                         checked = state.advancedUnlocked,
@@ -844,7 +723,7 @@ fun FastbootScreen(
                     OutlinedTextField(
                         value = eraseTarget,
                         onValueChange = { eraseTarget = it },
-                        label = { Text("Partition to erase") },
+                        label = { Text("Partition") },
                         singleLine = true,
                         colors = mtkTextFieldColors(),
                         modifier = Modifier.fillMaxWidth()
@@ -856,29 +735,31 @@ fun FastbootScreen(
                         },
                         enabled = !isRunning && eraseTarget.isNotBlank(),
                         border = BorderStroke(1.dp, sem.danger),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
                     ) {
-                        Text("Erase Partition", color = sem.danger)
+                        Text("Erase", color = sem.danger)
                     }
                 }
-
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(Modifier.height(14.dp))
             }
         }
     }
+
     if (showRebootMenu) {
         AlertDialog(
             onDismissRequest = { showRebootMenu = false },
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
             titleContentColor = sem.textPrimary,
             textContentColor = sem.textPrimary,
-            title = { Text("Reboot / Power Menu", style = MaterialTheme.typography.titleMedium) },
+            title = { Text("Reboot", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(
                         "System" to "reboot",
-                        "Bootloader (Fastboot)" to "reboot-bootloader",
-                        "FastbootD (Userspace)" to "reboot-fastboot",
+                        "Bootloader" to "reboot-bootloader",
+                        "FastbootD" to "reboot-fastboot",
                         "Recovery" to "reboot-recovery",
                         "Power Off" to "powerdown"
                     ).forEach { (label, wire) ->
@@ -893,11 +774,12 @@ fun FastbootScreen(
                                 if (wire == "powerdown") sem.danger.copy(alpha = 0.55f) else sem.cardBorder
                             ),
                             colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = if (wire == "powerdown") sem.danger else MaterialTheme.colorScheme.onSurface
+                                contentColor = if (wire == "powerdown") sem.danger else sem.textPrimary
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp)
+                                .let { m -> if (wire == "reboot-fastboot") m.testTag("reboot_reboot_fastboot_chip") else m }
                         ) {
                             Text(label, fontWeight = FontWeight.Medium)
                         }
@@ -914,82 +796,23 @@ fun FastbootScreen(
 }
 
 @Composable
-private fun CompactStatusPill(
+private fun CompactStatMini(
     label: String,
     value: String,
     valueColor: Color,
     modifier: Modifier = Modifier
 ) {
     val sem = LocalTelemetryColors.current
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(10.dp),
-        color = sem.consoleBg,
-        border = BorderStroke(1.dp, sem.cardBorder)
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
-            Text(label, fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-            Text(
-                text = value,
-                fontFamily = JetBrainsMonoFontFamily,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = valueColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-private fun QuickActionCard(
-    title: String,
-    subtitle: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    accent: Color,
-    enabled: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    val sem = LocalTelemetryColors.current
-    Surface(
-        modifier = modifier
-            .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(enabled = enabled, onClick = onClick),
-        shape = RoundedCornerShape(12.dp),
-        color = if (enabled) accent.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, if (enabled) accent.copy(alpha = 0.5f) else sem.cardBorder)
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = title,
-                tint = if (enabled) accent else sem.mutedText,
-                modifier = Modifier.size(20.dp)
-            )
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
-                color = if (enabled) MaterialTheme.colorScheme.onSurface else sem.mutedText,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = subtitle,
-                fontSize = 9.sp,
-                fontFamily = JetBrainsMonoFontFamily,
-                color = if (enabled) accent else sem.mutedText,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+    Column(modifier = modifier) {
+        Text(label, style = MaterialTheme.typography.labelSmall, fontSize = 10.sp, color = sem.textSecondary, maxLines = 1)
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+            fontWeight = FontWeight.SemiBold,
+            color = valueColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -1000,17 +823,18 @@ private fun PartitionPillChip(
     onClick: () -> Unit
 ) {
     val sem = LocalTelemetryColors.current
-    val bg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLowest
-    val border = if (selected) MaterialTheme.colorScheme.primary else sem.cardBorder
-    val fg = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+    val primary = MaterialTheme.colorScheme.primary
+    val bg = if (selected) primary else sem.surfaceCard
+    val border = if (selected) primary else sem.cardBorder
+    val fg = if (selected) ContrastVerifier.bestForegroundFor(primary) else sem.textPrimary
 
     Row(
         modifier = Modifier
             .minimumInteractiveComponentSize()
-            .height(40.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .height(42.dp)
+            .clip(RoundedCornerShape(12.dp))
             .background(bg)
-            .border(1.dp, border, RoundedCornerShape(10.dp))
+            .border(1.dp, border, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1029,7 +853,9 @@ private fun PartitionPillChip(
             fontFamily = JetBrainsMonoFontFamily,
             fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = fg
+            color = fg,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }

@@ -43,7 +43,11 @@ object ContrastVerifier {
     fun bestForegroundFor(background: Color): Color {
         val darkRatio = contrastRatio(DARK_INK, background)
         val lightRatio = contrastRatio(LIGHT_INK, background)
-        return if (darkRatio >= lightRatio) DARK_INK else LIGHT_INK
+        val best = if (darkRatio >= lightRatio) DARK_INK else LIGHT_INK
+        if (contrastRatio(best, background) >= MIN_NORMAL_TEXT_RATIO) return best
+        val pureDarkRatio = contrastRatio(Color.Black, background)
+        val pureLightRatio = contrastRatio(Color.White, background)
+        return if (pureDarkRatio >= pureLightRatio) Color.Black else Color.White
     }
 
     /**

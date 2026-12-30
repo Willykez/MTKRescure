@@ -83,17 +83,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.settings.AccentPreset
 import com.example.core.settings.AppAppearanceState
-import com.example.core.settings.CornerScale
 import com.example.core.settings.HandshakeTimeoutOption
-import com.example.core.settings.LayoutDensity
 import com.example.core.settings.MotionLevel
-import com.example.core.settings.NavBarStyle
 import com.example.core.settings.ThemeMode
 import com.example.core.settings.VisualSkin
+import com.example.ui.components.LiquidGlassCard
+import com.example.ui.components.LiquidSegmentedSwitch
 import com.example.ui.components.MtkSectionHeader
 import com.example.ui.components.MtkStatusPill
 import com.example.ui.components.MtkSurfaceCard
+import com.example.ui.components.liquidGlassSurface
+import com.example.ui.theme.ContrastVerifier
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LOCKED_CARD_CORNER_DP
 import com.example.ui.theme.LocalTelemetryColors
 import com.example.ui.theme.MtkThemeBackdrop
 import com.example.ui.theme.contrastForeground
@@ -109,9 +111,6 @@ fun SettingsScreen(
     onDynamicColorChange: (Boolean) -> Unit,
     onAccentPresetChange: (AccentPreset) -> Unit,
     onVisualSkinChange: (VisualSkin) -> Unit,
-    onNavBarStyleChange: (NavBarStyle) -> Unit,
-    onCornerScaleChange: (CornerScale) -> Unit,
-    onDensityChange: (LayoutDensity) -> Unit,
     onLogFontScaleChange: (Float) -> Unit,
     onMotionLevelChange: (MotionLevel) -> Unit,
     onHapticsEnabledChange: (Boolean) -> Unit,
@@ -167,7 +166,7 @@ fun SettingsScreen(
         ) {
             // Sticky Header
             Surface(
-                color = sem.bottomBarBg.copy(alpha = if (appearance.visualSkin == VisualSkin.TRANSLUCENT_GLASS) 0.72f else 0.96f),
+                color = sem.bottomBarBg.copy(alpha = if (appearance.visualSkin == VisualSkin.IOS_LIQUID_GLASS) 0.72f else 0.94f),
                 tonalElevation = 0.dp
             ) {
                 Column {
@@ -198,7 +197,7 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Appearance, skins, storage & USB",
+                                text = "Theme, glass, storage & USB",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -248,14 +247,14 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        SegmentedEnumRow(
-                            options = ThemeMode.entries,
-                            selected = appearance.themeMode,
-                            label = { it.label },
-                            onSelect = {
+                        LiquidSegmentedSwitch(
+                            labels = ThemeMode.entries.map { it.label },
+                            selectedIndex = ThemeMode.entries.indexOf(appearance.themeMode).coerceAtLeast(0),
+                            onSelectIndex = { idx ->
                                 tick()
-                                onThemeModeChange(it)
-                            }
+                                onThemeModeChange(ThemeMode.entries[idx])
+                            },
+                            testTagPrefix = "settings_theme_mode"
                         )
 
                         HorizontalDivider(color = sem.cardBorder.copy(alpha = 0.6f))
@@ -289,11 +288,7 @@ fun SettingsScreen(
                                     )
                                 }
                                 Text(
-                                    text = if (supportsDynamic) {
-                                        "Pulls wallpaper accent on Android 12+. Safety colors (Green/Amber/Red) stay fixed."
-                                    } else {
-                                        "Requires Android 12+ (API 31). Using your selected accent preset below."
-                                    },
+                                    text = if (supportsDynamic) "Use wallpaper accent" else "Android 12+ required",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -323,14 +318,16 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
+                            val dynamicActive = appearance.useDynamicColor && supportsDynamic
                             Text(
-                                text = if (appearance.useDynamicColor && supportsDynamic) "Dynamic Override"
-                                else appearance.accentPreset.label,
+                                text = if (dynamicActive) "Dynamic" else appearance.accentPreset.label,
                                 style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }
 
+                        val dynamicActive = appearance.useDynamicColor && supportsDynamic
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -338,13 +335,14 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             AccentPreset.entries.forEach { preset ->
-                                val selected = appearance.accentPreset == preset && !(appearance.useDynamicColor && supportsDynamic)
+                                val selected = appearance.accentPreset == preset && !dynamicActive
                                 AccentSwatchItem(
                                     preset = preset,
                                     selected = selected,
+                                    dimmed = dynamicActive,
                                     onClick = {
                                         tick()
-                                        if (appearance.useDynamicColor && supportsDynamic) {
+                                        if (dynamicActive) {
                                             onDynamicColorChange(false)
                                         }
                                         onAccentPresetChange(preset)
@@ -355,18 +353,16 @@ fun SettingsScreen(
                     }
                 }
 
-                // === DESIGN SKIN & LAYOUT ===
+                // === DESIGN SKIN ===
                 MtkSectionHeader(
-                    title = "Design Skin & Layout",
+                    title = "Design Skin",
                     icon = Icons.Rounded.Style,
                     accentColor = sem.okTeal
                 )
 
-                // Horizontal Visual Skin preview cards with Canvas mini UI silhouettes
+                // Equal-width 2-column Row: iOS Liquid Glass | One UI 9.5 Liquid (zero truncation)
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     VisualSkin.entries.forEach { skin ->
@@ -376,7 +372,8 @@ fun SettingsScreen(
                             onClick = {
                                 tick()
                                 onVisualSkinChange(skin)
-                            }
+                            },
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
@@ -384,63 +381,18 @@ fun SettingsScreen(
                 MtkSurfaceCard {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(
-                            text = "Corner Radius",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = sem.textPrimary
-                        )
-                        SegmentedEnumRow(
-                            options = CornerScale.entries,
-                            selected = appearance.cornerScale,
-                            label = { "${it.label} (${it.radiusDp.toInt()}dp)" },
-                            onSelect = {
-                                tick()
-                                onCornerScaleChange(it)
-                            }
-                        )
-
-                        Text(
-                            text = "Layout Density",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = sem.textPrimary
-                        )
-                        SegmentedEnumRow(
-                            options = LayoutDensity.entries,
-                            selected = appearance.density,
-                            label = { it.label },
-                            onSelect = {
-                                tick()
-                                onDensityChange(it)
-                            }
-                        )
-
-                        Text(
-                            text = "Navigation Bar Style",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = sem.textPrimary
-                        )
-                        SegmentedEnumRow(
-                            options = NavBarStyle.entries,
-                            selected = appearance.navBarStyle,
-                            label = { it.label },
-                            onSelect = {
-                                tick()
-                                onNavBarStyleChange(it)
-                            }
-                        )
-
-                        Text(
                             text = "Motion Level",
                             style = MaterialTheme.typography.labelLarge,
                             color = sem.textPrimary
                         )
-                        SegmentedEnumRow(
-                            options = MotionLevel.entries,
-                            selected = appearance.motionLevel,
-                            label = { it.label },
-                            onSelect = {
+                        LiquidSegmentedSwitch(
+                            labels = MotionLevel.entries.map { it.label },
+                            selectedIndex = MotionLevel.entries.indexOf(appearance.motionLevel).coerceAtLeast(0),
+                            onSelectIndex = { idx ->
                                 tick()
-                                onMotionLevelChange(it)
-                            }
+                                onMotionLevelChange(MotionLevel.entries[idx])
+                            },
+                            testTagPrefix = "settings_motion"
                         )
 
                         HorizontalDivider(color = sem.cardBorder.copy(alpha = 0.6f))
@@ -457,7 +409,7 @@ fun SettingsScreen(
                                     color = sem.textPrimary
                                 )
                                 Text(
-                                    "Subtle tick on connect, attach, cancel, and tab switch.",
+                                    "Touch feedback",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = sem.textSecondary
                                 )
@@ -902,10 +854,73 @@ fun SettingsScreen(
 private fun LiveThemePreviewCard(appearance: AppAppearanceState) {
     val sem = LocalTelemetryColors.current
     val accent = MaterialTheme.colorScheme.primary
-    MtkSurfaceCard(
-        borderColor = accent.copy(alpha = 0.45f)
+    val isIosGlass = appearance.visualSkin == VisualSkin.IOS_LIQUID_GLASS
+    val cardShape = RoundedCornerShape(LOCKED_CARD_CORNER_DP)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .background(if (sem.isDark) Color(0xFF070C16) else Color(0xFFE6EEF9))
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Ambient accent orbs & mock underlying color bar so toggling skins visibly contrasts refraction vs squircle depth
+        Canvas(modifier = Modifier.matchParentSize()) {
+            val w = size.width
+            val h = size.height
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        accent.copy(alpha = if (isIosGlass) 0.56f else 0.24f),
+                        Color.Transparent
+                    ),
+                    center = Offset(w * 0.16f, h * 0.24f),
+                    radius = w * 0.36f
+                ),
+                radius = w * 0.36f,
+                center = Offset(w * 0.16f, h * 0.24f)
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        sem.okTeal.copy(alpha = if (isIosGlass) 0.44f else 0.18f),
+                        Color.Transparent
+                    ),
+                    center = Offset(w * 0.86f, h * 0.78f),
+                    radius = w * 0.34f
+                ),
+                radius = w * 0.34f,
+                center = Offset(w * 0.86f, h * 0.78f)
+            )
+            drawRoundRect(
+                brush = Brush.horizontalGradient(
+                    listOf(
+                        accent.copy(alpha = if (isIosGlass) 0.42f else 0.18f),
+                        sem.brom.copy(alpha = if (isIosGlass) 0.36f else 0.14f),
+                        sem.okTeal.copy(alpha = if (isIosGlass) 0.38f else 0.14f)
+                    )
+                ),
+                topLeft = Offset(w * 0.08f, h * 0.44f),
+                size = Size(w * 0.84f, 16.dp.toPx()),
+                cornerRadius = CornerRadius(8.dp.toPx())
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .liquidGlassSurface(
+                    shape = cardShape,
+                    borderColor = if (isIosGlass) Color.White.copy(alpha = if (sem.isDark) 0.42f else 0.90f)
+                    else accent.copy(alpha = 0.32f),
+                    preferredGlassAlpha = if (isIosGlass) {
+                        if (sem.isDark) 0.48f else 0.62f
+                    } else {
+                        if (sem.isDark) 0.86f else 0.92f
+                    }
+                )
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -922,9 +937,9 @@ private fun LiveThemePreviewCard(appearance: AppAppearanceState) {
                         modifier = Modifier.size(15.dp)
                     )
                     Text(
-                        text = "LIVE PREVIEW • ${appearance.visualSkin.label.uppercase()}",
+                        text = "PREVIEW · ${appearance.visualSkin.label.uppercase()}",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = sem.textPrimary
                     )
                 }
                 MtkStatusPill(
@@ -940,20 +955,21 @@ private fun LiveThemePreviewCard(appearance: AppAppearanceState) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val pillFg = ContrastVerifier.bestForegroundFor(accent)
                 Surface(
-                    shape = RoundedCornerShape((appearance.cornerScale.radiusDp - 2f).coerceAtLeast(6f).dp),
+                    shape = RoundedCornerShape(16.dp),
                     color = accent,
-                    contentColor = contrastForeground(accent),
+                    contentColor = pillFg,
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(
                         text = "Primary Action",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = contrastForeground(accent),
+                        color = pillFg,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                     )
                 }
                 PreviewBadge(text = "SBC ON", fg = sem.ok, bg = sem.okContainer)
@@ -961,19 +977,22 @@ private fun LiveThemePreviewCard(appearance: AppAppearanceState) {
             }
 
             Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = sem.consoleBg,
+                shape = RoundedCornerShape(10.dp),
+                color = sem.consoleBg.copy(alpha = 0.90f),
                 border = BorderStroke(1.dp, sem.cardBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "@LOG RX 0xA0 -> 0x5F • Sync OK",
-                    fontFamily = JetBrainsMonoFontFamily,
-                    fontSize = appearance.logFontScaleSp.coerceIn(10f, 14f).sp,
+                    text = "RX 0xA0 → 0x5F · OK",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = appearance.logFontScaleSp.coerceIn(10f, 14f).sp,
+                        fontFeatureSettings = "tnum"
+                    ),
                     color = sem.okTeal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                 )
             }
         }
@@ -984,9 +1003,9 @@ private fun LiveThemePreviewCard(appearance: AppAppearanceState) {
 private fun PreviewBadge(text: String, fg: Color, bg: Color) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(8.dp))
             .background(bg)
-            .border(1.dp, fg.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+            .border(1.dp, fg.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
             .padding(horizontal = 7.dp, vertical = 5.dp)
     ) {
         Text(
@@ -1003,9 +1022,11 @@ private fun PreviewBadge(text: String, fg: Color, bg: Color) {
 private fun AccentSwatchItem(
     preset: AccentPreset,
     selected: Boolean,
+    dimmed: Boolean,
     onClick: () -> Unit
 ) {
     val sem = LocalTelemetryColors.current
+    val alpha = if (dimmed) 0.40f else 1f
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -1020,10 +1041,14 @@ private fun AccentSwatchItem(
             modifier = Modifier
                 .size(40.dp)
                 .clip(CircleShape)
-                .background(Brush.linearGradient(listOf(preset.color, preset.secondaryColor)))
+                .background(
+                    Brush.linearGradient(
+                        listOf(preset.color.copy(alpha = alpha), preset.secondaryColor.copy(alpha = alpha))
+                    )
+                )
                 .border(
                     width = if (selected) 2.5.dp else 1.dp,
-                    color = if (selected) MaterialTheme.colorScheme.onSurface else sem.cardBorder,
+                    color = if (selected) MaterialTheme.colorScheme.onSurface else sem.cardBorder.copy(alpha = alpha),
                     shape = CircleShape
                 ),
             contentAlignment = Alignment.Center
@@ -1038,9 +1063,9 @@ private fun AccentSwatchItem(
             }
         }
         Text(
-            text = preset.label.substringBefore(' '),
+            text = preset.label,
             style = MaterialTheme.typography.labelSmall,
-            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = (if (selected) sem.textPrimary else sem.textSecondary).copy(alpha = if (dimmed) 0.55f else 1f),
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
             maxLines = 1
         )
@@ -1051,108 +1076,109 @@ private fun AccentSwatchItem(
 private fun VisualSkinPreviewCard(
     skin: VisualSkin,
     selected: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val sem = LocalTelemetryColors.current
     val accent = MaterialTheme.colorScheme.primary
+    val isIosGlass = skin == VisualSkin.IOS_LIQUID_GLASS
     val borderColor = if (selected) accent else sem.cardBorder
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(18.dp),
         color = if (selected) accent.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceContainer,
         contentColor = sem.textPrimary,
         border = BorderStroke(if (selected) 2.dp else 1.dp, borderColor),
-        modifier = Modifier
-            .width(138.dp)
-            .clip(RoundedCornerShape(14.dp))
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
             .testTag("skin_card_${skin.name.lowercase()}")
     ) {
         Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Stylized mini UI silhouette drawn with Compose Canvas
+            // Optical Canvas mini UI preview
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (sem.isDark) Color(0xFF0A101B) else Color(0xFFE7EEF7))
+                    .height(62.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (sem.isDark) Color(0xFF070C16) else Color(0xFFE7EEF7))
             ) {
                 val w = size.width
                 val h = size.height
-                val cardCorner = when (skin) {
-                    VisualSkin.ONE_UI_SPACIOUS -> 9.dp.toPx()
-                    VisualSkin.COMPACT_BENCH -> 3.dp.toPx()
-                    else -> 5.dp.toPx()
-                }
-                when (skin) {
-                    VisualSkin.TRANSLUCENT_GLASS -> {
-                        drawCircle(accent.copy(alpha = 0.35f), radius = w * 0.34f, center = Offset(w * 0.22f, h * 0.28f))
-                        drawCircle(sem.okTeal.copy(alpha = 0.28f), radius = w * 0.28f, center = Offset(w * 0.8f, h * 0.72f))
-                    }
-                    else -> Unit
-                }
-                val cardFill = when (skin) {
-                    VisualSkin.TRANSLUCENT_GLASS -> if (sem.isDark) Color(0x9919263B) else Color(0xBBFFFFFF)
-                    else -> if (sem.isDark) Color(0xFF172234) else Color.White
-                }
-                if (skin == VisualSkin.COMPACT_BENCH) {
-                    for (r in 0..2) {
-                        val top = 6.dp.toPx() + r * 15.dp.toPx()
-                        drawRoundRect(
-                            color = cardFill,
-                            topLeft = Offset(6.dp.toPx(), top),
-                            size = Size(w - 12.dp.toPx(), 11.dp.toPx()),
-                            cornerRadius = CornerRadius(cardCorner)
-                        )
-                        drawRoundRect(
-                            color = if (r == 0) accent else sem.cardBorder,
-                            topLeft = Offset(6.dp.toPx(), top),
-                            size = Size(w - 12.dp.toPx(), 11.dp.toPx()),
-                            cornerRadius = CornerRadius(cardCorner),
-                            style = Stroke(1.dp.toPx())
-                        )
-                    }
-                } else {
-                    drawRoundRect(
-                        color = cardFill,
-                        topLeft = Offset(6.dp.toPx(), 6.dp.toPx()),
-                        size = Size(w - 12.dp.toPx(), 24.dp.toPx()),
-                        cornerRadius = CornerRadius(cardCorner)
+                if (isIosGlass) {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            listOf(accent.copy(alpha = 0.65f), Color.Transparent),
+                            center = Offset(w * 0.24f, h * 0.28f),
+                            radius = w * 0.38f
+                        ),
+                        radius = w * 0.38f,
+                        center = Offset(w * 0.24f, h * 0.28f)
                     )
-                    if (skin != VisualSkin.ONE_UI_SPACIOUS) {
-                        drawRoundRect(
-                            color = if (skin == VisualSkin.TRANSLUCENT_GLASS) Color.White.copy(alpha = 0.45f) else sem.cardBorder,
-                            topLeft = Offset(6.dp.toPx(), 6.dp.toPx()),
-                            size = Size(w - 12.dp.toPx(), 24.dp.toPx()),
-                            cornerRadius = CornerRadius(cardCorner),
-                            style = Stroke(1.dp.toPx())
-                        )
-                    }
-                    // Primary pill bar
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            listOf(sem.okTeal.copy(alpha = 0.50f), Color.Transparent),
+                            center = Offset(w * 0.78f, h * 0.72f),
+                            radius = w * 0.34f
+                        ),
+                        radius = w * 0.34f,
+                        center = Offset(w * 0.78f, h * 0.72f)
+                    )
+                    // Optical curved glass lens card + Fresnel rim
+                    drawRoundRect(
+                        color = if (sem.isDark) Color(0x66121E33) else Color(0xAAFFFFFF),
+                        topLeft = Offset(8.dp.toPx(), 10.dp.toPx()),
+                        size = Size(w - 16.dp.toPx(), h - 20.dp.toPx()),
+                        cornerRadius = CornerRadius(12.dp.toPx())
+                    )
+                    drawRoundRect(
+                        brush = Brush.linearGradient(
+                            listOf(
+                                Color.White.copy(alpha = if (sem.isDark) 0.55f else 0.96f),
+                                Color(0xFF38BDF8).copy(alpha = 0.35f)
+                            )
+                        ),
+                        topLeft = Offset(8.dp.toPx(), 10.dp.toPx()),
+                        size = Size(w - 16.dp.toPx(), h - 20.dp.toPx()),
+                        cornerRadius = CornerRadius(12.dp.toPx()),
+                        style = Stroke(1.2.dp.toPx())
+                    )
+                    // Clear lens droplet pill
                     drawRoundRect(
                         color = accent,
-                        topLeft = Offset(10.dp.toPx(), 13.dp.toPx()),
-                        size = Size(w * 0.44f, 6.dp.toPx()),
+                        topLeft = Offset(16.dp.toPx(), 20.dp.toPx()),
+                        size = Size(w * 0.42f, 8.dp.toPx()),
+                        cornerRadius = CornerRadius(4.dp.toPx())
+                    )
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = if (sem.isDark) 0.30f else 0.65f),
+                        topLeft = Offset(16.dp.toPx(), 34.dp.toPx()),
+                        size = Size(w * 0.60f, 6.dp.toPx()),
                         cornerRadius = CornerRadius(3.dp.toPx())
                     )
-                    // Lower pill card
+                } else {
+                    // One UI 9.5 Liquid sculptural squircle cards
+                    val cardFill = if (sem.isDark) Color(0xFF172234) else Color.White
                     drawRoundRect(
                         color = cardFill,
-                        topLeft = Offset(6.dp.toPx(), 35.dp.toPx()),
-                        size = Size(w - 12.dp.toPx(), 13.dp.toPx()),
-                        cornerRadius = CornerRadius(cardCorner)
+                        topLeft = Offset(8.dp.toPx(), 7.dp.toPx()),
+                        size = Size(w - 16.dp.toPx(), 28.dp.toPx()),
+                        cornerRadius = CornerRadius(11.dp.toPx())
                     )
-                    if (skin != VisualSkin.ONE_UI_SPACIOUS) {
-                        drawRoundRect(
-                            color = sem.cardBorder,
-                            topLeft = Offset(6.dp.toPx(), 35.dp.toPx()),
-                            size = Size(w - 12.dp.toPx(), 13.dp.toPx()),
-                            cornerRadius = CornerRadius(cardCorner),
-                            style = Stroke(1.dp.toPx())
-                        )
-                    }
+                    drawRoundRect(
+                        color = accent,
+                        topLeft = Offset(15.dp.toPx(), 17.dp.toPx()),
+                        size = Size(w * 0.45f, 7.dp.toPx()),
+                        cornerRadius = CornerRadius(3.5.dp.toPx())
+                    )
+                    drawRoundRect(
+                        color = cardFill,
+                        topLeft = Offset(8.dp.toPx(), 40.dp.toPx()),
+                        size = Size(w - 16.dp.toPx(), 15.dp.toPx()),
+                        cornerRadius = CornerRadius(9.dp.toPx())
+                    )
                 }
             }
             Row(
@@ -1164,77 +1190,27 @@ private fun VisualSkinPreviewCard(
                     text = skin.label,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
-                    color = if (selected) accent else MaterialTheme.colorScheme.onSurface
+                    color = if (selected) accent else sem.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
                 if (selected) {
                     Icon(
                         imageVector = Icons.Rounded.Check,
                         contentDescription = "Selected skin",
                         tint = accent,
-                        modifier = Modifier.size(14.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }
             Text(
                 text = skin.subtitle,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 13.sp),
                 color = sem.textSecondary,
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-        }
-    }
-}
-
-@Composable
-private fun <T> SegmentedEnumRow(
-    options: List<T>,
-    selected: T,
-    label: (T) -> String,
-    onSelect: (T) -> Unit
-) {
-    val sem = LocalTelemetryColors.current
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = sem.consoleBg,
-        border = BorderStroke(1.dp, sem.cardBorder),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            options.forEach { item ->
-                val isSelected = item == selected
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(
-                            if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
-                        )
-                        .border(
-                            width = if (isSelected) 1.dp else 0.dp,
-                            color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.7f) else Color.Transparent,
-                            shape = RoundedCornerShape(8.dp)
-                        )
-                        .clickable { onSelect(item) }
-                        .padding(horizontal = 4.dp, vertical = 9.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = label(item),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
         }
     }
 }

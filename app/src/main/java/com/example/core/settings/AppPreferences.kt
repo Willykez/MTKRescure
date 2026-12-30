@@ -19,44 +19,20 @@ enum class AccentPreset(
     val primaryHex: Long,
     val secondaryHex: Long
 ) {
-    TELEMETRY_BLUE("Telemetry Blue", 0xFF4F86F7, 0xFF6366F1),
-    EMERALD_RESCUE("Emerald Rescue", 0xFF22D3A6, 0xFF10B981),
-    CYBER_CYAN("Cyber Cyan", 0xFF06B6D4, 0xFF3B82F6),
-    AMBER_LAB("Amber Lab", 0xFFF59E0B, 0xFFEA580C),
-    INDIGO_PULSE("Indigo Pulse", 0xFF6366F1, 0xFF8B5CF6),
-    COBALT_ONE("Cobalt One", 0xFF3E91FF, 0xFF2563EB);
+    TELEMETRY_BLUE("Telemetry", 0xFF4F86F7, 0xFF6366F1),
+    EMERALD_RESCUE("Emerald", 0xFF10B981, 0xFF06B6D4),
+    CYBER_CYAN("Cyber", 0xFF06B6D4, 0xFF3B82F6),
+    AMBER_LAB("Amber", 0xFFF59E0B, 0xFFEA580C),
+    INDIGO_PULSE("Indigo", 0xFF4F46E5, 0xFF7C3AED),
+    COBALT_ONE("Cobalt", 0xFF3E91FF, 0xFF2563EB);
 
     val color: Color get() = Color(primaryHex)
     val secondaryColor: Color get() = Color(secondaryHex)
 }
 
 enum class VisualSkin(val label: String, val subtitle: String) {
-    TELEMETRY_CRISP("Crisp", "1dp hairlines & slate"),
-    TRANSLUCENT_GLASS("Glass", "Frosted layered depth"),
-    ONE_UI_SPACIOUS("One UI", "Soft squircles & calm"),
-    COMPACT_BENCH("Compact", "High-density bench")
-}
-
-enum class NavBarStyle(val label: String) {
-    DOCKED("Docked"),
-    FLOATING_PILL("Floating Pill")
-}
-
-enum class CornerScale(val label: String, val radiusDp: Float) {
-    SHARP("Sharp", 8f),
-    BALANCED("Balanced", 14f),
-    SOFT("Soft", 22f)
-}
-
-enum class LayoutDensity(
-    val label: String,
-    val cardPaddingDp: Float,
-    val sectionSpacingDp: Float,
-    val horizontalGutterDp: Float
-) {
-    COMPACT("Compact", 10f, 8f, 12f),
-    STANDARD("Standard", 14f, 11f, 14f),
-    COMFORTABLE("Comfortable", 16f, 14f, 16f)
+    IOS_LIQUID_GLASS("iOS Liquid Glass", "Clear optical refraction"),
+    ONE_UI_LIQUID("One UI 9.5 Liquid", "Sculptural squircle depth")
 }
 
 enum class MotionLevel(val label: String) {
@@ -76,10 +52,7 @@ data class AppAppearanceState(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val useDynamicColor: Boolean = false,
     val accentPreset: AccentPreset = AccentPreset.TELEMETRY_BLUE,
-    val visualSkin: VisualSkin = VisualSkin.TELEMETRY_CRISP,
-    val navBarStyle: NavBarStyle = NavBarStyle.DOCKED,
-    val cornerScale: CornerScale = CornerScale.BALANCED,
-    val density: LayoutDensity = LayoutDensity.STANDARD,
+    val visualSkin: VisualSkin = VisualSkin.ONE_UI_LIQUID,
     val logFontScaleSp: Float = 11f,
     val motionLevel: MotionLevel = MotionLevel.FULL,
     val hapticsEnabled: Boolean = true,
@@ -94,14 +67,12 @@ class AppPreferences(context: Context) {
     val state: StateFlow<AppAppearanceState> = _state.asStateFlow()
 
     private fun load(): AppAppearanceState {
+        // Legacy keys (nav_bar_style, corner_scale, layout_density) are intentionally ignored.
         return AppAppearanceState(
             themeMode = enumOrDefault(prefs.getString(KEY_THEME_MODE, null), ThemeMode.DARK),
             useDynamicColor = prefs.getBoolean(KEY_DYNAMIC_COLOR, false),
             accentPreset = enumOrDefault(prefs.getString(KEY_ACCENT_PRESET, null), AccentPreset.TELEMETRY_BLUE),
-            visualSkin = enumOrDefault(prefs.getString(KEY_VISUAL_SKIN, null), VisualSkin.TELEMETRY_CRISP),
-            navBarStyle = enumOrDefault(prefs.getString(KEY_NAV_BAR_STYLE, null), NavBarStyle.DOCKED),
-            cornerScale = enumOrDefault(prefs.getString(KEY_CORNER_SCALE, null), CornerScale.BALANCED),
-            density = enumOrDefault(prefs.getString(KEY_DENSITY, null), LayoutDensity.STANDARD),
+            visualSkin = migrateSkin(prefs.getString(KEY_VISUAL_SKIN, null)),
             logFontScaleSp = prefs.getFloat(KEY_LOG_FONT_SP, 11f).coerceIn(10f, 16f),
             motionLevel = enumOrDefault(prefs.getString(KEY_MOTION_LEVEL, null), MotionLevel.FULL),
             hapticsEnabled = prefs.getBoolean(KEY_HAPTICS, true),
@@ -124,23 +95,7 @@ class AppPreferences(context: Context) {
     fun setThemeMode(mode: ThemeMode) = update { it.copy(themeMode = mode) }
     fun setDynamicColor(enabled: Boolean) = update { it.copy(useDynamicColor = enabled) }
     fun setAccentPreset(preset: AccentPreset) = update { it.copy(accentPreset = preset) }
-    fun setVisualSkin(skin: VisualSkin) = update {
-        val defaultCorner = when (skin) {
-            VisualSkin.ONE_UI_SPACIOUS -> CornerScale.SOFT
-            VisualSkin.COMPACT_BENCH -> CornerScale.SHARP
-            else -> it.cornerScale
-        }
-        val defaultDensity = when (skin) {
-            VisualSkin.ONE_UI_SPACIOUS -> LayoutDensity.COMFORTABLE
-            VisualSkin.COMPACT_BENCH -> LayoutDensity.COMPACT
-            else -> it.density
-        }
-        it.copy(visualSkin = skin, cornerScale = defaultCorner, density = defaultDensity)
-    }
-
-    fun setNavBarStyle(style: NavBarStyle) = update { it.copy(navBarStyle = style) }
-    fun setCornerScale(scale: CornerScale) = update { it.copy(cornerScale = scale) }
-    fun setDensity(density: LayoutDensity) = update { it.copy(density = density) }
+    fun setVisualSkin(skin: VisualSkin) = update { it.copy(visualSkin = skin) }
     fun setLogFontScaleSp(sp: Float) = update { it.copy(logFontScaleSp = sp) }
     fun setMotionLevel(level: MotionLevel) = update { it.copy(motionLevel = level) }
     fun setHapticsEnabled(enabled: Boolean) = update { it.copy(hapticsEnabled = enabled) }
@@ -164,9 +119,6 @@ class AppPreferences(context: Context) {
             .putBoolean(KEY_DYNAMIC_COLOR, s.useDynamicColor)
             .putString(KEY_ACCENT_PRESET, s.accentPreset.name)
             .putString(KEY_VISUAL_SKIN, s.visualSkin.name)
-            .putString(KEY_NAV_BAR_STYLE, s.navBarStyle.name)
-            .putString(KEY_CORNER_SCALE, s.cornerScale.name)
-            .putString(KEY_DENSITY, s.density.name)
             .putFloat(KEY_LOG_FONT_SP, s.logFontScaleSp)
             .putString(KEY_MOTION_LEVEL, s.motionLevel.name)
             .putBoolean(KEY_HAPTICS, s.hapticsEnabled)
@@ -186,13 +138,20 @@ class AppPreferences(context: Context) {
         private const val KEY_DYNAMIC_COLOR = "dynamic_color"
         private const val KEY_ACCENT_PRESET = "accent_preset"
         private const val KEY_VISUAL_SKIN = "visual_skin"
-        private const val KEY_NAV_BAR_STYLE = "nav_bar_style"
-        private const val KEY_CORNER_SCALE = "corner_scale"
-        private const val KEY_DENSITY = "layout_density"
         private const val KEY_LOG_FONT_SP = "log_font_sp"
         private const val KEY_MOTION_LEVEL = "motion_level"
         private const val KEY_HAPTICS = "haptics_enabled"
         private const val KEY_HANDSHAKE_TIMEOUT = "handshake_timeout"
         private const val KEY_SETUP_COMPLETED = "has_completed_setup"
+
+        /**
+         * Silently migrates legacy saved skin IDs to the two active skins.
+         * Any unknown or removed skin ID falls back to [VisualSkin.ONE_UI_LIQUID].
+         */
+        internal fun migrateSkin(raw: String?): VisualSkin = when (raw) {
+            VisualSkin.IOS_LIQUID_GLASS.name, "TRANSLUCENT_GLASS" -> VisualSkin.IOS_LIQUID_GLASS
+            VisualSkin.ONE_UI_LIQUID.name -> VisualSkin.ONE_UI_LIQUID
+            else -> VisualSkin.ONE_UI_LIQUID
+        }
     }
 }

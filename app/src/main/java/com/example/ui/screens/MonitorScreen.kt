@@ -52,18 +52,18 @@ import com.example.core.model.AttemptSummary
 import com.example.core.model.ConnectionStepperState
 import com.example.core.model.DeviceMode
 import com.example.core.model.OperationState
+import com.example.core.model.formatByteSize
 import com.example.core.model.toHex16
 import com.example.core.model.toHex32
-import com.example.core.mtk.ChipProfileRegistry
 import com.example.core.mtk.MtkDeviceTelemetry
-import com.example.core.settings.VisualSkin
 import com.example.core.state.OpAction
 import com.example.core.state.OpGate
 import com.example.core.usb.UsbDeviceSnapshot
 import com.example.ui.components.ConnectionStepperCard
 import com.example.ui.components.CrashReportBanner
 import com.example.ui.components.FinalAttemptBanner
-import com.example.ui.components.OpGateReasonLine
+import com.example.ui.components.LiquidGlassCard
+import com.example.ui.components.LocalBottomBarClearance
 import com.example.ui.components.OperationStatusBanner
 import com.example.ui.components.TelemetryCard
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -95,6 +95,9 @@ fun MonitorScreen(
     onDismissStatus: () -> Unit,
     onOpenRescueGuide: () -> Unit = {},
     onOpenTargetFiles: () -> Unit = {},
+    fastbootVars: Map<String, String> = emptyMap(),
+    maxDownloadSizeBytes: Long? = null,
+    onReadGetvarAll: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val sem = LocalTelemetryColors.current
@@ -116,8 +119,8 @@ fun MonitorScreen(
         isAttached -> sem.warningContainer
         else -> MaterialTheme.colorScheme.surfaceContainer
     }
-    val topBreath = if (tokens.state.visualSkin == VisualSkin.ONE_UI_SPACIOUS) 14.dp else 10.dp
-    val bottomPad = 10.dp + tokens.extraBottomPadding
+    val topBreath = 10.dp
+    val bottomPad = 14.dp + maxOf(tokens.extraBottomPadding, LocalBottomBarClearance.current)
     val hGutter = tokens.horizontalGutterDp
     val vGap = tokens.sectionSpacingDp
 
@@ -172,19 +175,16 @@ fun MonitorScreen(
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         val headline = when {
-                            autoHandshakeArmed && isAttached -> "ARMED • ${snapshot.mode.label} DETECTED"
-                            autoHandshakeArmed -> "ARMED • WAITING FOR DEVICE"
-                            snapshot.isConnected -> "CONNECTED • ${snapshot.mode.label} MODE"
-                            isAttached -> "DETECTED • ${snapshot.mode.label} MODE"
-                            else -> "DISCONNECTED"
+                            autoHandshakeArmed && isAttached -> "Armed · ${snapshot.mode.label}"
+                            autoHandshakeArmed -> "Waiting for USB OTG"
+                            snapshot.isConnected -> "Connected · ${snapshot.mode.label}"
+                            isAttached -> "Detected · ${snapshot.mode.label}"
+                            else -> "Attach Device"
                         }
                         val subline = when {
                             autoHandshakeArmed -> {
-                                if (armedAttachCycle > 0) {
-                                    "Cycle #$armedAttachCycle • Auto-handshake active (0E8D:2000/0003)"
-                                } else {
-                                    "Plug in phone now • 0E8D:2000 / 0E8D:0003"
-                                }
+                                if (armedAttachCycle > 0) "Cycle #$armedAttachCycle · 0E8D:2000 / 0003"
+                                else "Plug in phone · 0E8D:2000 / 0003"
                             }
                             isAttached -> {
                                 val shortSpeed = when {
@@ -193,13 +193,13 @@ fun MonitorScreen(
                                     snapshot.speedLabel.contains("5+") -> "5 Gbps"
                                     else -> snapshot.speedLabel
                                 }
-                                "VID: %04X | PID: %04X | %s".format(
+                                "VID:%04X PID:%04X · %s".format(
                                     snapshot.vendorId,
                                     snapshot.productId,
                                     shortSpeed
                                 )
                             }
-                            else -> "Waiting for USB OTG device"
+                            else -> "USB / ADB / Fastboot / BROM / Preloader"
                         }
                         Text(
                             text = headline,
@@ -293,6 +293,49 @@ fun MonitorScreen(
         // 4-Step Connection Pipeline Stepper
         item {
             ConnectionStepperCard(stepper = stepper)
+        }
+
+        // Fastboot Slot / Unlocked / Max DL quick card when in Fastboot or vars are populated
+        if (snapshot.mode == DeviceMode.FASTBOOT || snapshot.mode == DeviceMode.FASTBOOTD || fastbootVars.isNotEmpty()) {
+            item {
+                val slotVal = fastbootVars["current-slot"]?.let { "_${it.removePrefix("_")}" } ?: "—"
+                val unlockedVal = fastbootVars["unlocked"] ?: "—"
+                val maxDlLabel = maxDownloadSizeBytes?.let { formatByteSize(it) } ?: "—"
+                LiquidGlassCard(overridePaddingDp = 14.dp) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        DeviceGridCell("Slot", slotVal, Modifier.weight(1f), sem.blue)
+                        DeviceGridCell(
+                            "Unlocked",
+                            unlockedVal,
+                            Modifier.weight(1f),
+                            when {
+                                unlockedVal.equals("yes", true) -> sem.okTeal
+                                unlockedVal.equals("no", true) -> sem.warning
+                                else -> sem.mutedText
+                            }
+                        )
+                        DeviceGridCell("Max DL", maxDlLabel, Modifier.weight(1.2f))
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onReadGetvarAll,
+                        enabled = !isRunning && (snapshot.mode == DeviceMode.FASTBOOT || snapshot.mode == DeviceMode.FASTBOOTD),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("device_read_vars_button")
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Read Vars")
+                    }
+                }
+            }
         }
 
         // Expanded 2-Column Device Info Grid
@@ -505,12 +548,11 @@ fun MonitorScreen(
                         .testTag("probe_preloader_button")
                 ) {
                     Text(
-                        text = "PROBE FASTBOOT",
+                        text = "Probe Fastboot",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
-                OpGateReasonLine(gate = probeGate)
 
                 AnimatedVisibility(visible = !telemetry.lastProbeResult.isNullOrBlank()) {
                     Surface(
