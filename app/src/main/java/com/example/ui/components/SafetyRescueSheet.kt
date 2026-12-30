@@ -69,6 +69,9 @@ fun SafetyRescueSheet(
     deviceMode: DeviceMode,
     targetConfig: TargetConfig?,
     isBusy: Boolean,
+    hwCode: Int? = null,
+    chipName: String? = null,
+    deviceProduct: String? = null,
     onOpenTargetFiles: () -> Unit,
     onPullRecoveryLog: () -> Unit,
     onMountVendorConfirmed: () -> Unit,
@@ -83,8 +86,14 @@ fun SafetyRescueSheet(
     var copiedBanner by remember { mutableStateOf(false) }
     var confirmMountVendor by remember { mutableStateOf(false) }
 
-    val cards = remember(deviceMode, targetConfig) {
-        SafetyRescue.buildCardsForMode(deviceMode, targetConfig)
+    val cards = remember(deviceMode, targetConfig, hwCode, chipName, deviceProduct) {
+        SafetyRescue.buildCardsForMode(
+            mode = deviceMode,
+            targetConfig = targetConfig,
+            hwCode = hwCode,
+            chipName = chipName,
+            deviceProduct = deviceProduct
+        )
     }
 
     ModalBottomSheet(

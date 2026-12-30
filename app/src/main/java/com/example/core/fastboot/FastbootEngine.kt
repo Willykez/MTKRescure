@@ -10,6 +10,7 @@ import com.example.core.model.BootControlStatus
 import com.example.core.model.CancellationToken
 import com.example.core.model.MtkError
 import com.example.core.model.formatByteSize
+import com.example.core.state.JobForegroundRegistry
 import com.example.core.transfer.TransferProgressMath
 import com.example.core.transfer.TransferProgressTracker
 import com.example.core.usb.UsbTransport
@@ -277,13 +278,25 @@ class FastbootEngine(
             }
         }
 
+        val jobId = "fb_${targetLabel}_${System.nanoTime()}"
+        val hooks = JobForegroundRegistry.current
+        hooks.onJobStarted(
+            jobId = jobId,
+            title = "Fastboot $targetLabel",
+            detail = formatByteSize(imageSize),
+            isUsbJob = true,
+            onCancel = { token.cancel() }
+        )
+
         val startTimeNs = System.nanoTime()
         var sent = 0L
         try {
             val stream = resolver.openInputStream(imageUri)
-                ?: return@withContext FbResult.Err(
-                    MtkError.InvalidImageOrSparse("Could not open image URI for streaming.", stage)
-                )
+                ?: run {
+                    val err = MtkError.InvalidImageOrSparse("Could not open image URI for streaming.", stage)
+                    hooks.onJobFinished(jobId, "Fastboot $targetLabel", false, err.detail)
+                    return@withContext FbResult.Err(err)
+                }
             val tracker = TransferProgressTracker(
                 totalBytes = imageSize,
                 phase = "Uploading to RAM buffer"
@@ -308,6 +321,15 @@ class FastbootEngine(
                     )
                     sent += n
                     val snap = tracker.update(sent)
+                    hooks.onJobProgress(
+                        jobId = jobId,
+                        title = "Fastboot $targetLabel",
+                        detail = snap.phase,
+                        bytesDone = snap.bytesDone,
+                        totalBytes = snap.totalBytes,
+                        speedMBps = snap.speedMBps,
+                        etaSeconds = snap.etaSeconds
+                    )
                     onProgress(
                         TransferProgress(
                             sentBytes = snap.bytesDone,
@@ -322,6 +344,7 @@ class FastbootEngine(
             }
         } catch (ce: CancellationException) {
             logger.cancel("FB", "Stage=$stage aborted at $sent / $imageSize bytes.")
+            hooks.onJobCancelled(jobId, "Fastboot $targetLabel", "Cancelled at ${formatByteSize(sent)}.")
             throw ce
         } catch (e: IOException) {
             val err = if (!usb.isOpen) {
@@ -330,12 +353,14 @@ class FastbootEngine(
                 MtkError.UsbIoError(stage, "Stream upload failed at $sent / $imageSize bytes: ${e.message}")
             }
             logger.error("FB", err.detail, code = err.code)
+            hooks.onJobFinished(jobId, "Fastboot $targetLabel", false, err.detail)
             return@withContext FbResult.Err(err)
         }
 
         if (sent != imageSize) {
             val msg = "Image stream ended early: sent $sent of $imageSize bytes."
             logger.error("FB", msg, code = "FASTBOOT_SHORT_READ")
+            hooks.onJobFinished(jobId, "Fastboot $targetLabel", false, msg)
             return@withContext FbResult.Err(MtkError.InvalidImageOrSparse(msg, stage))
         }
 
@@ -348,6 +373,7 @@ class FastbootEngine(
             )
         } catch (ce: CancellationException) {
             logger.cancel("FB", "Stage=$stage aborted while awaiting download ACK.")
+            hooks.onJobCancelled(jobId, "Fastboot $targetLabel", "Cancelled awaiting ACK.")
             throw ce
         } catch (e: IOException) {
             val err = if (!usb.isOpen) {
@@ -355,13 +381,18 @@ class FastbootEngine(
             } else {
                 MtkError.UsbIoError(stage, e.message ?: "Download ACK I/O error.")
             }
+            hooks.onJobFinished(jobId, "Fastboot $targetLabel", false, err.detail)
             return@withContext FbResult.Err(err)
         }
 
         return@withContext when (ackResult) {
-            is FbResult.Err -> ackResult
+            is FbResult.Err -> {
+                hooks.onJobFinished(jobId, "Fastboot $targetLabel", false, ackResult.error.detail)
+                ackResult
+            }
             is FbResult.Ok -> {
                 logger.info("FB", "Download acknowledged (${formatByteSize(sent)})", code = "DL_OK")
+                hooks.onJobFinished(jobId, "Fastboot $targetLabel", true, "Uploaded ${formatByteSize(sent)}")
                 FbResult.Ok(Unit)
             }
         }

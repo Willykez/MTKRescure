@@ -1,6 +1,7 @@
 package com.example.core.rescue
 
 import com.example.core.model.DeviceMode
+import com.example.core.model.toHex16
 import com.example.core.mtk.TargetConfig
 
 data class RescuePlaybookItem(
@@ -10,8 +11,9 @@ data class RescuePlaybookItem(
 )
 
 /**
- * Mode-aware safety rescue playbook content tailored dynamically to the active [DeviceMode].
- * Never ships exploit blobs, never performs unverified writes, zero network access.
+ * Mode-aware, chip- and brand-agnostic safety rescue playbook.
+ * Dynamically displays live HW_CODE, TARGET_CONFIG flags, and product/codename when known.
+ * Never ships exploit blobs, never fabricates Sahara/Firehose commands, zero network access.
  */
 object SafetyRescue {
 
@@ -27,9 +29,19 @@ object SafetyRescue {
 
     fun buildCardsForMode(
         mode: DeviceMode,
-        targetConfig: TargetConfig? = null
+        targetConfig: TargetConfig? = null,
+        hwCode: Int? = null,
+        chipName: String? = null,
+        deviceProduct: String? = null
     ): List<RescuePlaybookItem> {
         val list = mutableListOf<RescuePlaybookItem>()
+        val socSummary = when {
+            hwCode != null && !chipName.isNullOrBlank() -> "Detected SoC: $chipName (${hwCode.toHex16()}). "
+            hwCode != null -> "Detected HW_CODE: ${hwCode.toHex16()}. "
+            else -> ""
+        }
+        val productSummary = deviceProduct?.takeIf { it.isNotBlank() }?.let { "Device product: $it. " } ?: ""
+
         when (mode) {
             DeviceMode.PRELOADER -> {
                 val cfgNote = if (targetConfig != null) {
@@ -40,7 +52,7 @@ object SafetyRescue {
                 list.add(
                     RescuePlaybookItem(
                         title = "MediaTek Preloader (0E8D:2000)",
-                        body = "$cfgNote An unlocked bootloader alone does NOT bypass Preloader DAA/SLA auth checks. If Preloader rejects unsigned DA loads, try powering completely off and holding Vol Up + Vol Down (or vendor BROM combo) while plugging USB to check if BootROM (0E8D:0003) opens."
+                        body = "$socSummary$cfgNote An unlocked bootloader alone does NOT bypass OEM Preloader DAA/SLA auth checks. If Preloader rejects unsigned DA loads (e.g. 0x1D18), try powering completely off and holding the device's BootROM key combo while plugging USB to check if BootROM (0E8D:0003) opens."
                     )
                 )
                 list.add(
@@ -55,7 +67,7 @@ object SafetyRescue {
                 list.add(
                     RescuePlaybookItem(
                         title = "MediaTek BootROM (0E8D:0003)",
-                        body = "BootROM window is open. Switch to DA / Files to inspect your signed DA binary, optional .auth file, or external mt6768_payload.bin slot. MtkRescue does NOT bundle exploit payloads."
+                        body = "${socSummary}BootROM window is open. Switch to DA / Files to inspect your matching OEM-signed DA binary (load address read from the DA header), optional .auth file, or external payload (.bin) slot. MtkRescue does NOT bundle exploit payloads or guess unverified chip register addresses."
                     )
                 )
             }
@@ -63,7 +75,7 @@ object SafetyRescue {
                 list.add(
                     RescuePlaybookItem(
                         title = if (mode == DeviceMode.FASTBOOTD) "Userspace fastbootd Ready" else "Bootloader Fastboot Ready",
-                        body = "Use Flash -> Single to temporarily RAM-boot (fastboot boot) before writing permanently, or switch A/B slots safely if the other slot still boots. Save getvar:all (.txt) before making changes."
+                        body = "${productSummary}Works identically on MediaTek, Qualcomm, Unisoc, and all other Android devices with zero MTK dependency. Use Flash -> Single to RAM-boot (fastboot boot) before writing permanently, or switch A/B slots safely. Save getvar:all (.txt) before making changes."
                     )
                 )
             }
@@ -71,7 +83,7 @@ object SafetyRescue {
                 list.add(
                     RescuePlaybookItem(
                         title = "Recovery ADB Active",
-                        body = "You can pull /tmp/recovery.log directly into TextPreview to diagnose black-screen or missing-library errors, mount /vendor (confirmed action), or launch ADB Sideload."
+                        body = "${productSummary}Universal across MediaTek, Qualcomm, Unisoc, and all Android devices. Pull /tmp/recovery.log directly into TextPreview to diagnose boot/library errors, mount /vendor (confirmed action), or launch ADB Sideload."
                     )
                 )
             }
@@ -79,7 +91,7 @@ object SafetyRescue {
                 list.add(
                     RescuePlaybookItem(
                         title = "ADB Sideload Active",
-                        body = "Recovery is waiting for sideload-host streaming. Pick an OTA or ROM .zip in Target Files to stream blocks safely with live progress and Cancel support."
+                        body = "${productSummary}Recovery is waiting for universal sideload-host streaming. Pick an OTA or ROM .zip in Target Files to stream blocks safely with live progress and Cancel support."
                     )
                 )
             }
@@ -87,15 +99,15 @@ object SafetyRescue {
                 list.add(
                     RescuePlaybookItem(
                         title = "Live Android ADB Active",
-                        body = "Browse remote files in Target Files, push stock boot/init_boot images to /sdcard/Download for root patching, or reboot directly into bootloader, fastbootd, or recovery."
+                        body = "${productSummary}Universal across MediaTek, Qualcomm, Unisoc, and all Android devices. Browse remote files in Target Files, push stock boot/init_boot images for offline root patching, or reboot into bootloader, fastbootd, or recovery."
                     )
                 )
             }
             DeviceMode.QUALCOMM_EDL -> {
                 list.add(
                     RescuePlaybookItem(
-                        title = "Qualcomm EDL (05C6:9008) — Detected Only",
-                        body = "MtkRescue detects Qualcomm EDL mode honestly but does not implement Sahara/Firehose flashing. Use a dedicated EDL tool with a matching signed Firehose programmer.",
+                        title = "Qualcomm EDL (05C6:9008) — Detection + Rescue Guide",
+                        body = "MtkRescue detects Qualcomm EDL (9008) honestly but does NOT implement Sahara/Firehose flashing or fabricate EDL commands. Flashing in EDL requires a device-specific signed Firehose programmer (.elf/.mbn) and a dedicated EDL tool such as QFIL or edl. If the device still reaches Fastboot, fastbootd, Recovery, or ADB, MtkRescue supports those modes directly.",
                         isWarning = true
                     )
                 )
@@ -104,7 +116,7 @@ object SafetyRescue {
                 list.add(
                     RescuePlaybookItem(
                         title = "Waiting for Device Mode",
-                        body = "Connect a phone via USB OTG in Preloader, BROM, Fastboot, fastbootd, ADB, Recovery, or Sideload mode for tailored rescue actions."
+                        body = "Connect any Android device via USB OTG. MediaTek Preloader (0E8D:2000) and BROM (0E8D:0003) use the MTK engine; Qualcomm, Unisoc, and all other Android devices work directly in FASTBOOT, FASTBOOTD, ADB, ADB_RECOVERY, and ADB_SIDELOAD modes with zero MediaTek dependency."
                     )
                 )
             }
@@ -113,14 +125,20 @@ object SafetyRescue {
         // Universal AVB & Relock safety cards
         list.add(
             RescuePlaybookItem(
+                title = "Universal Android Mode Support",
+                body = "Qualcomm, Unisoc, Exynos, Tensor, and all other Android devices work directly in FASTBOOT, FASTBOOTD, ADB, ADB_RECOVERY, and ADB_SIDELOAD (including GSI/ROM flashing, payload.bin inspection, and offline root boot verification) with zero MediaTek dependency."
+            )
+        )
+        list.add(
+            RescuePlaybookItem(
                 title = "DM-Verity / AVB (vbmeta)",
-                body = "When flashing unsigned GSI or custom boot images, AvbPatcher only flips the verified-boot flags (disable-verity / disable-verification) on verified AVB0 vbmeta images — never on random partitions."
+                body = "When flashing unsigned GSI or custom boot images, AvbPatcher only flips verified-boot flags (disable-verity / disable-verification) on verified AVB0 vbmeta images — never on random partitions."
             )
         )
         list.add(
             RescuePlaybookItem(
                 title = "Relock Safety Warning",
-                body = "NEVER run 'fastboot flashing lock' with a custom ROM, rooted boot/init_boot, or disabled vbmeta. Doing so causes a red-state hard brick requiring factory firmware.",
+                body = "NEVER run 'fastboot flashing lock' with a custom ROM, rooted boot/init_boot, or disabled vbmeta. Doing so can cause a verified-boot brick requiring factory firmware.",
                 isWarning = true
             )
         )

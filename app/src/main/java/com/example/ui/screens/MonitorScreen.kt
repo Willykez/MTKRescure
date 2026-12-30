@@ -310,9 +310,9 @@ fun MonitorScreen(
                 }
                 val vidPidText = if (isAttached) "%04X:%04X".format(snapshot.vendorId, snapshot.productId) else "—"
                 val cpuText = when {
-                    telemetry.hwCode == 0x0707 -> "MT6768 (0x0707)"
-                    telemetry.chipProfile != null -> "${telemetry.chipProfile.name} (${telemetry.hwCode?.toHex16() ?: "—"})"
-                    telemetry.hwCode != null -> "HW ${telemetry.hwCode.toHex16()}"
+                    telemetry.chipProfile != null && !telemetry.chipProfile.isGenericUnknown ->
+                        "${telemetry.chipProfile.name} (${telemetry.hwCode?.toHex16() ?: "—"})"
+                    telemetry.hwCode != null -> "MTK SoC (${telemetry.hwCode.toHex16()})"
                     else -> "—"
                 }
                 val meidText = telemetry.meIdHex?.takeIf { it.isNotBlank() } ?: "—"
@@ -555,10 +555,17 @@ fun MonitorScreen(
                         "Permission / FD",
                         "${if (snapshot.hasPermission) "GRANTED" else "PENDING"} • fd=${snapshot.fileDescriptor ?: "—"}"
                     )
-                    val profile = telemetry.chipProfile ?: ChipProfileRegistry.MT6768
+                    val profile = telemetry.chipProfile
+                    val profileText = when {
+                        profile != null && profile.daPayloadAddr != null ->
+                            "${profile.name} @ ${profile.daPayloadAddr.toHex32()}"
+                        profile != null ->
+                            "${profile.name} (DA addr from header)"
+                        else -> "Read from DA header"
+                    }
                     HardwareTableRow(
                         "ChipProfile DA",
-                        "${profile.name} @ ${profile.daPayloadAddr.toHex32()}"
+                        profileText
                     )
                 }
             }

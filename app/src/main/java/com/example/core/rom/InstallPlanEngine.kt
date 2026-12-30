@@ -3,6 +3,7 @@ package com.example.core.rom
 import android.net.Uri
 import com.example.core.fastboot.SparseSplitter
 import com.example.core.model.formatByteSize
+import com.example.core.state.JobForegroundRegistry
 
 enum class InstallStepStatus {
     PENDING,
@@ -322,5 +323,33 @@ object InstallPlanEngine {
             else listOf("userdata", "metadata", "preloader", "persist", "nvram", "nvdata"),
             steps = steps
         )
+    }
+
+    fun notifyPlanStarted(jobId: String, plan: InstallPlan, onCancel: () -> Unit) {
+        JobForegroundRegistry.current.onJobStarted(
+            jobId = jobId,
+            title = plan.title,
+            detail = "${plan.steps.size} step(s)",
+            isUsbJob = true,
+            onCancel = onCancel
+        )
+    }
+
+    fun notifyPlanProgress(jobId: String, plan: InstallPlan, stepIndex: Int, detail: String) {
+        JobForegroundRegistry.current.onJobProgress(
+            jobId = jobId,
+            title = plan.title,
+            detail = detail,
+            bytesDone = stepIndex.toLong(),
+            totalBytes = plan.steps.size.toLong().coerceAtLeast(1L)
+        )
+    }
+
+    fun notifyPlanFinished(jobId: String, plan: InstallPlan, success: Boolean, message: String) {
+        JobForegroundRegistry.current.onJobFinished(jobId, plan.title, success, message)
+    }
+
+    fun notifyPlanCancelled(jobId: String, plan: InstallPlan, message: String = "Install plan cancelled.") {
+        JobForegroundRegistry.current.onJobCancelled(jobId, plan.title, message)
     }
 }

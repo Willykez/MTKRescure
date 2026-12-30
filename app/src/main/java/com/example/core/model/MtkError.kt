@@ -105,12 +105,12 @@ sealed class MtkError(
     data class PreloaderPatched0x1d18(
         val statusCode: Int = 0x1D18,
         val atStage: String = "SEND_DA",
-        val reason: String = "Preloader returned 0x1D18 — patched firmware security blocked unauthenticated DA upload (common on patched MT6768/X6531 Preloaders)."
+        val reason: String = "Patched Preloader / upload rejected (0x1D18) — firmware security blocked unauthenticated DA upload."
     ) : MtkError(
         code = "PRELOADER_PATCHED_0X1D18",
         title = "Preloader Patched (0x1D18)",
         detail = reason,
-        nextStep = "Standard Preloader DA upload is locked. Check Fastboot/fastbootd access or use an officially signed DA/.auth bundle.",
+        nextStep = "Standard Preloader DA upload is locked. Check Fastboot/fastbootd access or use an OEM-signed DA/.auth bundle.",
         stage = atStage,
         status = AttemptStatus.BLOCKED_AUTH
     )
@@ -118,7 +118,7 @@ sealed class MtkError(
     data class AntiRollback0xc0020053(
         val statusCode: Long = 0xC0020053L,
         val atStage: String = "SEND_DA",
-        val reason: String = "DA version blocked by device anti-rollback protection (0xC0020053)."
+        val reason: String = "DA blocked by anti-rollback (0xC0020053)."
     ) : MtkError(
         code = "ANTI_ROLLBACK_0XC0020053",
         title = "Anti-Rollback Blocked (0xC0020053)",

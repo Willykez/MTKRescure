@@ -121,12 +121,18 @@ fun SettingsScreen(
     onResetAppearanceDefaults: () -> Unit,
     adbKeyFingerprint: String = "",
     onResetAdbKey: () -> Unit = {},
+    chipProfilesBuiltInCount: Int = 1,
+    chipProfilesCustomCount: Int = 0,
+    onImportChipProfiles: () -> Unit = {},
+    onExportChipProfiles: () -> Unit = {},
+    onClearCustomChipProfiles: () -> Unit = {},
     onOpenSetup: () -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onClose)
     var showResetAdbConfirm by remember { mutableStateOf(false) }
+    var showClearProfilesConfirm by remember { mutableStateOf(false) }
 
     val sem = LocalTelemetryColors.current
     val haptics = LocalHapticFeedback.current
@@ -506,7 +512,7 @@ fun SettingsScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "08:14:02.118  @LOG  RX  USB  ECHO 0x5F OK • MT6768",
+                                text = "08:14:02.118  @LOG  RX  USB  ECHO 0x5F OK • READY",
                                 fontFamily = JetBrainsMonoFontFamily,
                                 fontSize = appearance.logFontScaleSp.sp,
                                 lineHeight = (appearance.logFontScaleSp + 4.5f).sp,
@@ -711,6 +717,64 @@ fun SettingsScreen(
                     }
                 }
 
+                // === MEDIATEK CHIP PROFILES (chip_profiles.json) ===
+                MtkSurfaceCard(borderColor = sem.cardBorder) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "MediaTek Chip Profiles (JSON)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = sem.textPrimary
+                        )
+                        Text(
+                            text = "$chipProfilesBuiltInCount built-in (0x0707) • $chipProfilesCustomCount custom imported. " +
+                                "Import chip_profiles.json entries (e.g. from mtkclient brom_config.py) for any MediaTek SoC. " +
+                                "Unknown SoCs read DA addresses strictly from the DA header.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = sem.textSecondary
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    tick()
+                                    onImportChipProfiles()
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("settings_import_chip_profiles")
+                            ) {
+                                Text("Import JSON", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    tick()
+                                    onExportChipProfiles()
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("settings_export_chip_profiles")
+                            ) {
+                                Text("Export JSON", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
+                        }
+                        if (chipProfilesCustomCount > 0) {
+                            OutlinedButton(
+                                onClick = {
+                                    tick()
+                                    showClearProfilesConfirm = true
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, sem.warning.copy(alpha = 0.5f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = sem.warning),
+                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("settings_clear_chip_profiles")
+                            ) {
+                                Text("Clear Custom Profiles ($chipProfilesCustomCount)", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+
                 // === SETUP & DEVICE READINESS ===
                 OutlinedButton(
                     onClick = {
@@ -771,6 +835,30 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showResetAdbConfirm = false }) {
+                    Text("Cancel", color = sem.textSecondary)
+                }
+            }
+        )
+    }
+
+    if (showClearProfilesConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearProfilesConfirm = false },
+            containerColor = sem.surfaceElevated,
+            titleContentColor = sem.textPrimary,
+            textContentColor = sem.textSecondary,
+            title = { Text("Clear Custom Chip Profiles?") },
+            text = { Text("Removes all user-imported chip_profiles.json entries while keeping built-in verified entries (0x0707).") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearProfilesConfirm = false
+                    onClearCustomChipProfiles()
+                }) {
+                    Text("Clear", color = sem.warning, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearProfilesConfirm = false }) {
                     Text("Cancel", color = sem.textSecondary)
                 }
             }

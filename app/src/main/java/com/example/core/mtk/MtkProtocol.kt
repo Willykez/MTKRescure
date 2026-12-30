@@ -17,37 +17,6 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-data class ChipProfile(
-    val hwCode: Int,
-    val name: String,
-    val family: String,
-    val watchdog: Long,
-    val uart: Long,
-    val bromPayloadAddr: Long,
-    val daPayloadAddr: Long,
-    val plPayloadAddr: Long,
-    val var1: Int
-)
-
-object ChipProfileRegistry {
-    val MT6768 = ChipProfile(
-        hwCode = 0x0707,
-        name = "MT6768 / MT6769",
-        family = "Helio G80 / G81 / G85 / P65",
-        watchdog = 0x10007000L,
-        uart = 0x11002000L,
-        bromPayloadAddr = 0x00100A00L,
-        daPayloadAddr = 0x00201000L,
-        plPayloadAddr = 0x40001000L,
-        var1 = 0x0A
-    )
-
-    private val profiles = listOf(MT6768)
-
-    fun findByHwCode(hwCode: Int): ChipProfile? =
-        profiles.firstOrNull { it.hwCode == (hwCode and 0xFFFF) }
-}
-
 data class TargetConfig(
     val raw: Int,
     val sbcEnabled: Boolean,
@@ -271,9 +240,15 @@ class MtkProtocol(
                 stage = "GET_HW_CODE"
                 token.throwIfCancelled()
                 val hwCode = getHwCode(token)
-                val profile = ChipProfileRegistry.findByHwCode(hwCode)
-                if (profile != null) {
-                    logger.info("MTK", "Matched ChipProfile: ${profile.name} (${profile.family})")
+                val profile = ChipProfileRegistry.resolveOrGeneric(hwCode)
+                if (profile.isGenericUnknown) {
+                    logger.info(
+                        "MTK",
+                        "No built-in/custom ChipProfile for ${hwCode.toHex16()} — using generic UNKNOWN_MTK profile (DA load addr must come from DA header)."
+                    )
+                } else {
+                    val src = if (profile.isCustomImported) "custom JSON" else "built-in"
+                    logger.info("MTK", "Matched $src ChipProfile: ${profile.name} (${profile.family})")
                 }
 
                 stage = "GET_HW_SW_VER"
@@ -359,7 +334,8 @@ class MtkProtocol(
         val raw = usb.bulkReadExact(4, token = token)
         val hwCode = ((raw[0].toInt() and 0xFF) shl 8) or (raw[1].toInt() and 0xFF)
         val status = ((raw[2].toInt() and 0xFF) shl 8) or (raw[3].toInt() and 0xFF)
-        val familyHint = if (hwCode == 0x0707) " (MT6768/Helio G80/G81/G85)" else ""
+        val matched = ChipProfileRegistry.findByHwCode(hwCode)
+        val familyHint = if (matched != null) " (${matched.name})" else " (Generic/Unknown MTK)"
         logger.rx("MTK", "HW_CODE = ${hwCode.toHex16()}$familyHint | status=${status.toHex16()}")
         if (status != STATUS_OK) {
             throw IOException("CMD_GET_HW_CODE returned non-zero status ${status.toHex16()}")
@@ -736,12 +712,12 @@ class MtkProtocol(
             STATUS_PRELOADER_PATCHED.toLong() -> MtkError.PreloaderPatched0x1d18(
                 statusCode = u32.toInt(),
                 atStage = stage,
-                reason = "$contextLabel returned 0x1D18 — patched Preloader blocked unauthenticated DA upload (common on patched MT6768/X6531 Preloader firmware)."
+                reason = "$contextLabel: Patched Preloader / upload rejected (0x1D18) — unauthenticated DA upload was blocked by target firmware."
             )
             STATUS_ANTI_ROLLBACK_SHORT -> MtkError.AntiRollback0xc0020053(
                 statusCode = u32,
                 atStage = stage,
-                reason = "$contextLabel returned 0xC0020053 — anti-rollback protection blocked this DA/image version."
+                reason = "$contextLabel: DA blocked by anti-rollback (0xC0020053) — anti-rollback protection rejected this DA/image version."
             )
             STATUS_SLA_ERR.toLong(), STATUS_SLA_CHALLENGE_32 -> MtkError.SlaChallengeRequired(
                 statusCode = u32.toInt(),

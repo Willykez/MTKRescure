@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.StatFs
 import com.example.core.model.CancellationToken
 import com.example.core.model.formatByteSize
+import com.example.core.state.JobForegroundRegistry
 import com.example.core.transfer.TransferProgressTracker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -329,6 +330,16 @@ object ZipTools {
         var currentOutFile: File? = null
         var extractedFiles = 0
         var totalWritten = 0L
+        val jobId = "zip_extract_${System.nanoTime()}"
+        val jobTitle = "Extracting ZIP (${selectedEntries.size} item(s))"
+        val hooks = JobForegroundRegistry.current
+        hooks.onJobStarted(
+            jobId = jobId,
+            title = jobTitle,
+            detail = destDir.name,
+            isUsbJob = false,
+            onCancel = { token.cancel() }
+        )
 
         try {
             val buf = ByteArray(STREAM_BUFFER_SIZE)
@@ -379,6 +390,15 @@ object ZipTools {
                                     output.write(buf, 0, n)
                                     val snap = tracker.update(totalWritten)
                                     val fileLabel = "File ${extractedFiles + 1}/${targets.size}"
+                                    hooks.onJobProgress(
+                                        jobId = jobId,
+                                        title = jobTitle,
+                                        detail = "$fileLabel • ${entry.name}",
+                                        bytesDone = totalWritten,
+                                        totalBytes = plannedTotalBytes,
+                                        speedMBps = snap.speedMBps,
+                                        etaSeconds = snap.etaSeconds
+                                    )
                                     onProgress(
                                         ZipExtractProgress(
                                             currentEntry = entry.name,
@@ -459,6 +479,12 @@ object ZipTools {
                 } ?: return@withContext Result.failure(IOException("Unable to open ZIP document."))
             }
 
+            hooks.onJobFinished(
+                jobId = jobId,
+                title = jobTitle,
+                success = true,
+                message = "Extracted $extractedFiles file(s) (${formatByteSize(totalWritten)})."
+            )
             Result.success(
                 ZipExtractReport(
                     destinationPath = destDir.absolutePath,
@@ -468,9 +494,11 @@ object ZipTools {
             )
         } catch (ce: CancellationException) {
             currentOutFile?.let { runCatching { if (it.exists()) it.delete() } }
+            hooks.onJobCancelled(jobId, jobTitle, "Extraction cancelled.")
             throw ce
         } catch (e: Exception) {
             currentOutFile?.let { runCatching { if (it.exists()) it.delete() } }
+            hooks.onJobFinished(jobId, jobTitle, false, e.message ?: "Extraction failed.")
             Result.failure(e)
         }
     }

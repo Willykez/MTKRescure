@@ -211,6 +211,18 @@ class MainActivity : ComponentActivity() {
         uri?.let { viewModel.writeDeviceVarsToUri(it) }
     }
 
+    private val importChipProfilesLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        uri?.let { viewModel.importChipProfilesFromUri(it) }
+    }
+
+    private val exportChipProfilesLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        uri?.let { viewModel.exportChipProfilesToUri(it) }
+    }
+
     override fun onStart() {
         super.onStart()
         viewModel.onStart()
@@ -285,7 +297,11 @@ class MainActivity : ComponentActivity() {
                             startActivity(Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
                         }
                     },
-                    onExportLogs = { exportLogsLauncher.launch("mtk_rescue_log.txt") }
+                    onExportLogs = { exportLogsLauncher.launch("mtk_rescue_log.txt") },
+                    onImportChipProfiles = {
+                        importChipProfilesLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                    },
+                    onExportChipProfiles = { exportChipProfilesLauncher.launch("chip_profiles.json") }
                 )
             }
         }
@@ -312,7 +328,9 @@ private fun MtkRescueApp(
     onExportDeviceVars: () -> Unit,
     onPickTerminalSaf: ((String?) -> Unit) -> Unit,
     onRequestAllFilesAccess: () -> Unit,
-    onExportLogs: () -> Unit
+    onExportLogs: () -> Unit,
+    onImportChipProfiles: () -> Unit,
+    onExportChipProfiles: () -> Unit
 ) {
     val sem = LocalTelemetryColors.current
     val haptics = LocalHapticFeedback.current
@@ -349,6 +367,7 @@ private fun MtkRescueApp(
     val terminalCwd by viewModel.terminalCwd.collectAsStateWithLifecycle()
     val adbState by viewModel.adbState.collectAsStateWithLifecycle()
     val adbKeyFingerprint by viewModel.adbKeyFingerprint.collectAsStateWithLifecycle()
+    val chipProfilesCustomCount by viewModel.chipProfilesCustomCount.collectAsStateWithLifecycle()
     val targetFilesVisible by viewModel.targetFilesVisible.collectAsStateWithLifecycle()
     val targetFilesPath by viewModel.targetFilesPath.collectAsStateWithLifecycle()
     val targetFilesEntries by viewModel.targetFilesEntries.collectAsStateWithLifecycle()
@@ -801,6 +820,11 @@ private fun MtkRescueApp(
             onResetAppearanceDefaults = viewModel::resetAppearanceDefaults,
             adbKeyFingerprint = adbKeyFingerprint,
             onResetAdbKey = viewModel::resetAdbKey,
+            chipProfilesBuiltInCount = com.example.core.mtk.ChipProfileRegistry.builtInCount(),
+            chipProfilesCustomCount = chipProfilesCustomCount,
+            onImportChipProfiles = onImportChipProfiles,
+            onExportChipProfiles = onExportChipProfiles,
+            onClearCustomChipProfiles = viewModel::clearCustomChipProfiles,
             onOpenSetup = {
                 showSettingsScreen = false
                 showSetupScreen = true
@@ -1051,6 +1075,9 @@ private fun MtkRescueApp(
         deviceMode = snapshot.mode,
         targetConfig = telemetry.targetConfig,
         isBusy = opState is OperationState.Running,
+        hwCode = telemetry.hwCode,
+        chipName = telemetry.chipProfile?.name,
+        deviceProduct = fastbootState.vars["product"] ?: snapshot.productName,
         onOpenTargetFiles = { viewModel.openTargetFiles() },
         onPullRecoveryLog = viewModel::pullRecoveryLog,
         onMountVendorConfirmed = viewModel::mountVendorRecovery,

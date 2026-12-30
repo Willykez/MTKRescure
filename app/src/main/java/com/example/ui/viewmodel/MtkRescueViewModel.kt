@@ -112,7 +112,7 @@ data class PickedFile(
 data class DaManualParams(
     val selectedEntryIndex: Int? = null,
     val offsetHex: String = "0x6C",
-    val loadAddressHex: String = ChipProfileRegistry.MT6768.daPayloadAddr.toHex32(),
+    val loadAddressHex: String = "",
     val lengthText: String = "",
     val sigLenText: String = "0x0"
 )
@@ -284,9 +284,7 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
     private val _bromPayloadFile = MutableStateFlow<PickedFile?>(null)
     val bromPayloadFile: StateFlow<PickedFile?> = _bromPayloadFile.asStateFlow()
 
-    private val _bromPayloadAddrHex = MutableStateFlow(
-        ChipProfileRegistry.MT6768.bromPayloadAddr.toHex32()
-    )
+    private val _bromPayloadAddrHex = MutableStateFlow("")
     val bromPayloadAddrHex: StateFlow<String> = _bromPayloadAddrHex.asStateFlow()
 
     private val _xflashMap = MutableStateFlow(loadSavedXFlashMap())
@@ -387,6 +385,60 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
             _adbKeyFingerprint.value = runCatching { adbKeyManager.getPublicKeyFingerprintSha256() }.getOrDefault("")
             logger.info("ADB", "Generated new app-private RSA-2048 ADB keypair.")
         }
+    }
+
+    val chipProfiles: StateFlow<List<com.example.core.mtk.ChipProfile>> = ChipProfileRegistry.allProfiles
+    private val _chipProfilesCustomCount = MutableStateFlow(ChipProfileRegistry.customCount())
+    val chipProfilesCustomCount: StateFlow<Int> = _chipProfilesCustomCount.asStateFlow()
+
+    fun importChipProfilesFromUri(uri: Uri) {
+        vmScope.launch(Dispatchers.IO) {
+            try {
+                val content = getApplication<Application>().contentResolver.openInputStream(uri)?.use { stream ->
+                    val maxBytes = 1024 * 1024 + 1
+                    val bytes = stream.readNBytes(maxBytes)
+                    if (bytes.size >= maxBytes) {
+                        throw IOException("chip_profiles.json exceeds 1 MiB safety limit.")
+                    }
+                    String(bytes, Charsets.UTF_8)
+                } ?: throw IOException("Could not open selected JSON file.")
+                ChipProfileRegistry.importFromJson(content).fold(
+                    onSuccess = { count ->
+                        _chipProfilesCustomCount.value = ChipProfileRegistry.customCount()
+                        logger.info("CORE", "Imported $count MediaTek chip profile(s) from JSON (total custom=${_chipProfilesCustomCount.value}).")
+                    },
+                    onFailure = { e ->
+                        logger.error("CORE", "chip_profiles.json import rejected: ${e.message}")
+                    }
+                )
+            } catch (e: Exception) {
+                logger.error("CORE", "Failed reading chip_profiles.json: ${e.message}")
+            }
+        }
+    }
+
+    fun exportChipProfilesToUri(uri: Uri) {
+        vmScope.launch(Dispatchers.IO) {
+            try {
+                val json = ChipProfileRegistry.exportToJson(includeBuiltIn = true)
+                getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(json.toByteArray(Charsets.UTF_8))
+                    out.flush()
+                } ?: throw IOException("Could not open export destination.")
+                logger.info(
+                    "CORE",
+                    "Exported chip_profiles.json (${ChipProfileRegistry.builtInCount()} built-in, ${ChipProfileRegistry.customCount()} custom)."
+                )
+            } catch (e: Exception) {
+                logger.error("CORE", "Failed exporting chip_profiles.json: ${e.message}")
+            }
+        }
+    }
+
+    fun clearCustomChipProfiles() {
+        ChipProfileRegistry.clearCustomProfiles()
+        _chipProfilesCustomCount.value = 0
+        logger.info("CORE", "Cleared custom chip profiles (kept built-in 0x0707).")
     }
 
     fun openTargetFiles(initialPath: String? = null) {
@@ -843,7 +895,12 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
         if (_unreadCrashReport.value != null) {
             logger.warn("CRASH", "Unread crash report found: ${_unreadCrashReport.value?.fileName}")
         }
-        logger.info("CORE", "ChipProfile loaded: MT6768/MT6769 (HW_CODE 0x0707, WDT 0x10007000, DA 0x201000).")
+        ChipProfileRegistry.init(app.applicationContext)
+        _chipProfilesCustomCount.value = ChipProfileRegistry.customCount()
+        logger.info(
+            "CORE",
+            "ChipProfileRegistry ready (${ChipProfileRegistry.builtInCount()} built-in, ${ChipProfileRegistry.customCount()} custom JSON)."
+        )
         logger.info("SAFE", "Data-Safe Guard active: userdata, metadata, preloader, md_udc, persist locked.")
 
         vmScope.launch {
@@ -1338,8 +1395,12 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
                         completedOk = true
                         _mtkTelemetry.value = tel.value.copy(isParsedFromText = false)
                         tel.value.chipProfile?.let { profile ->
-                            _bromPayloadAddrHex.value = profile.bromPayloadAddr.toHex32()
-                            _daParams.update { it.copy(loadAddressHex = profile.daPayloadAddr.toHex32()) }
+                            if (profile.bromPayloadAddr != null && _bromPayloadAddrHex.value.isBlank()) {
+                                _bromPayloadAddrHex.value = profile.bromPayloadAddr.toHex32()
+                            }
+                            if (profile.daPayloadAddr != null && _daParams.value.loadAddressHex.isBlank()) {
+                                _daParams.update { it.copy(loadAddressHex = profile.daPayloadAddr.toHex32()) }
+                            }
                         }
                         val cfg = tel.value.targetConfig
                         if (cfg != null && (cfg.slaEnabled || cfg.daaEnabled)) {
@@ -1652,7 +1713,17 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
         }
         val params = _daParams.value
         val offset = parseFlexibleLong(params.offsetHex) ?: DaInspector.HEADER_SIZE.toLong()
-        val loadAddr = parseFlexibleLong(params.loadAddressHex) ?: ChipProfileRegistry.MT6768.daPayloadAddr
+        val loadAddr = parseFlexibleLong(params.loadAddressHex)
+            ?: _mtkTelemetry.value.chipProfile?.daPayloadAddr
+            ?: run {
+                handleMtkError(
+                    MtkError.MissingDaFile(
+                        "No DA load address set. Select a DA entry from the header or enter a verified load address.",
+                        atStage = "SEND_DA"
+                    )
+                )
+                return
+            }
         val length = parseFlexibleLong(params.lengthText)?.toInt() ?: 0
         val sigLen = parseFlexibleLong(params.sigLenText)?.toInt() ?: 0
 
@@ -1697,7 +1768,17 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun executeJumpDa() {
-        val loadAddr = parseFlexibleLong(_daParams.value.loadAddressHex) ?: ChipProfileRegistry.MT6768.daPayloadAddr
+        val loadAddr = parseFlexibleLong(_daParams.value.loadAddressHex)
+            ?: _mtkTelemetry.value.chipProfile?.daPayloadAddr
+            ?: run {
+                handleMtkError(
+                    MtkError.MissingDaFile(
+                        "No DA jump address set. Select a DA entry from the header or enter a verified address.",
+                        atStage = "JUMP_DA"
+                    )
+                )
+                return
+            }
         launchUsbJob(stage = "JUMP_DA", label = "JUMP_DA @ ${loadAddr.toHex32()}") { token ->
             if (!ensureConnected(token, "JUMP_DA")) return@launchUsbJob
             when (val res = mtkProtocol.jumpDa(loadAddr, token)) {
@@ -1800,7 +1881,17 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
             )
             return
         }
-        val addr = parseFlexibleLong(_bromPayloadAddrHex.value) ?: ChipProfileRegistry.MT6768.bromPayloadAddr
+        val addr = parseFlexibleLong(_bromPayloadAddrHex.value)
+            ?: _mtkTelemetry.value.chipProfile?.bromPayloadAddr
+            ?: run {
+                handleMtkError(
+                    MtkError.MissingDaFile(
+                        "No BROM payload load address available for this SoC. Import a verified chip_profiles.json or enter the address manually.",
+                        atStage = "BROM_PAYLOAD"
+                    )
+                )
+                return
+            }
         launchUsbJob(stage = "BROM_PAYLOAD", label = "Upload BROM Payload") { token ->
             val bytes = withContext(Dispatchers.IO) {
                 DaInspector.readAllLimited(
@@ -3884,12 +3975,21 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         launchUsbJob(stage = "ROM_GSI_PLAN", label = plan.title) { token ->
+            val jobId = "plan_${System.nanoTime()}"
+            var planOutcome: String? = null
+            var planCancelled = false
+            InstallPlanEngine.notifyPlanStarted(jobId, plan) { token.cancel() }
+            try {
             val appCtx = getApplication<Application>()
             val resolver = appCtx.contentResolver
-            if (!ensureConnected(token, "ROM_GSI_PLAN")) return@launchUsbJob
+            if (!ensureConnected(token, "ROM_GSI_PLAN")) {
+                planOutcome = "Device not connected."
+                return@launchUsbJob
+            }
 
-            for (step in plan.steps) {
+            for ((stepIdx, step) in plan.steps.withIndex()) {
                 token.throwIfCancelled("Cancelled before step '${step.title}'")
+                InstallPlanEngine.notifyPlanProgress(jobId, plan, stepIdx, step.title)
                 updateExecutingStep(step.id, InstallStepStatus.RUNNING)
 
                 when (val act = step.action) {
@@ -4042,7 +4142,23 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
 
+            planOutcome = "OK"
             recordSuccess("ROM_GSI_PLAN", "Install Plan Complete", "${plan.title} finished cleanly.")
+            } catch (ce: CancellationException) {
+                planCancelled = true
+                InstallPlanEngine.notifyPlanCancelled(jobId, plan, ce.message ?: "Install plan cancelled.")
+                throw ce
+            } finally {
+                if (!planCancelled) {
+                    val ok = planOutcome == "OK"
+                    InstallPlanEngine.notifyPlanFinished(
+                        jobId = jobId,
+                        plan = plan,
+                        success = ok,
+                        message = if (ok) "${plan.title} finished cleanly." else (planOutcome ?: "Install plan stopped before completion.")
+                    )
+                }
+            }
         }
     }
 

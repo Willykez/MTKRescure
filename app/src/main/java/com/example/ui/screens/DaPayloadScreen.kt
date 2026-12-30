@@ -720,7 +720,7 @@ fun DaPayloadScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "DAA active — Signed DA required for Preloader upload",
+                                text = "DAA active (0x04) — OEM-signed DA required for Preloader upload",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = sem.warning
                             )

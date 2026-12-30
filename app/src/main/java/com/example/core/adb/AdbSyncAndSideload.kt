@@ -2,6 +2,7 @@ package com.example.core.adb
 
 import android.os.StatFs
 import com.example.core.model.CancellationToken
+import com.example.core.state.JobForegroundRegistry
 import com.example.core.transfer.TransferProgressSnapshot
 import com.example.core.transfer.TransferProgressTracker
 import java.io.ByteArrayOutputStream
@@ -215,63 +216,101 @@ fun AdbProtocol.sideload(
     val remoteId = awaitOpenOkayInternal(localId, token)
 
     val tracker = TransferProgressTracker(totalBytes = totalSize, phase = "Sideload")
+    val jobId = "adb_sideload_${file.name}_${System.nanoTime()}"
+    val jobTitle = "ADB Sideload: ${file.name}"
+    val hooks = JobForegroundRegistry.current
+    hooks.onJobStarted(jobId, jobTitle, "Streaming blocks…", isUsbJob = true, onCancel = { token.cancel() })
+
     var sentBytes = 0L
     val cmdBuf = ByteArray(8)
     val readBuf = ByteArray(safeBlock)
     val pending = ByteArrayOutputStream()
 
-    FileInputStream(file).channel.use { channel: FileChannel ->
-        while (true) {
-            token.throwIfCancelled("Sideload cancelled")
-            while (pending.size() < 8) {
-                val pkt = readPacketInternal(token, timeoutMs = 2_000, allowTimeout = true) ?: continue
-                if (pkt.arg1 != localId && pkt.command != AdbProtocol.A_CLSE) continue
-                when (pkt.command) {
-                    AdbProtocol.A_WRTE -> {
-                        sendPacketInternal(AdbProtocol.A_OKAY, localId, remoteId, ByteArray(0))
-                        pending.write(pkt.data)
+    return try {
+        FileInputStream(file).channel.use<FileChannel, Result<String>> { channel ->
+            while (true) {
+                token.throwIfCancelled("Sideload cancelled")
+                while (pending.size() < 8) {
+                    val pkt = readPacketInternal(token, timeoutMs = 2_000, allowTimeout = true) ?: continue
+                    if (pkt.arg1 != localId && pkt.command != AdbProtocol.A_CLSE) continue
+                    when (pkt.command) {
+                        AdbProtocol.A_WRTE -> {
+                            sendPacketInternal(AdbProtocol.A_OKAY, localId, remoteId, ByteArray(0))
+                            pending.write(pkt.data)
+                        }
+                        AdbProtocol.A_CLSE -> {
+                            val msg = "Target closed sideload stream unexpectedly."
+                            hooks.onJobFinished(jobId, jobTitle, false, msg)
+                            return@use Result.failure(IOException(msg))
+                        }
                     }
-                    AdbProtocol.A_CLSE -> return Result.failure(IOException("Target closed sideload stream unexpectedly."))
                 }
-            }
-            val all = pending.toByteArray()
-            System.arraycopy(all, 0, cmdBuf, 0, 8)
-            pending.reset()
-            if (all.size > 8) pending.write(all, 8, all.size - 8)
+                val all = pending.toByteArray()
+                System.arraycopy(all, 0, cmdBuf, 0, 8)
+                pending.reset()
+                if (all.size > 8) pending.write(all, 8, all.size - 8)
 
-            val cmd = String(cmdBuf, Charsets.US_ASCII)
-            when {
-                cmd == "DONEDONE" -> {
-                    onProgress(tracker.update(totalSize))
-                    runCatching { sendPacketInternal(AdbProtocol.A_CLSE, localId, remoteId, ByteArray(0)) }
-                    return Result.success("Sideload completed (${file.name}).")
-                }
-                cmd == "FAILFAIL" -> {
-                    runCatching { sendPacketInternal(AdbProtocol.A_CLSE, localId, remoteId, ByteArray(0)) }
-                    return Result.failure(IOException("Target recovery rejected or aborted sideload (FAILFAIL)."))
-                }
-                else -> {
-                    val blockIdx = cmd.trim().toLongOrNull()
-                        ?: return Result.failure(IOException("Unknown sideload request: '$cmd'"))
-                    val offset = blockIdx * safeBlock.toLong()
-                    if (offset < 0L || offset >= totalSize) {
-                        return Result.failure(IOException("Out-of-range sideload block index: $blockIdx"))
+                val cmd = String(cmdBuf, Charsets.US_ASCII)
+                when {
+                    cmd == "DONEDONE" -> {
+                        onProgress(tracker.update(totalSize))
+                        runCatching { sendPacketInternal(AdbProtocol.A_CLSE, localId, remoteId, ByteArray(0)) }
+                        val doneMsg = "Sideload completed (${file.name})."
+                        hooks.onJobFinished(jobId, jobTitle, true, doneMsg)
+                        return@use Result.success(doneMsg)
                     }
-                    channel.position(offset)
-                    val want = minOf(safeBlock.toLong(), totalSize - offset).toInt()
-                    val bb = ByteBuffer.wrap(readBuf, 0, want)
-                    var readTotal = 0
-                    while (readTotal < want) {
-                        val r = channel.read(bb)
-                        if (r <= 0) break
-                        readTotal += r
+                    cmd == "FAILFAIL" -> {
+                        runCatching { sendPacketInternal(AdbProtocol.A_CLSE, localId, remoteId, ByteArray(0)) }
+                        val failMsg = "Target recovery rejected or aborted sideload (FAILFAIL)."
+                        hooks.onJobFinished(jobId, jobTitle, false, failMsg)
+                        return@use Result.failure(IOException(failMsg))
                     }
-                    writeStreamChunkInternal(localId, remoteId, readBuf, readTotal, token)
-                    sentBytes = (sentBytes + readTotal).coerceAtMost(totalSize)
-                    onProgress(tracker.update(sentBytes))
+                    else -> {
+                        val blockIdx = cmd.trim().toLongOrNull() ?: run {
+                            val msg = "Unknown sideload request: '$cmd'"
+                            hooks.onJobFinished(jobId, jobTitle, false, msg)
+                            return@use Result.failure(IOException(msg))
+                        }
+                        val offset = blockIdx * safeBlock.toLong()
+                        if (offset < 0L || offset >= totalSize) {
+                            val msg = "Out-of-range sideload block index: $blockIdx"
+                            hooks.onJobFinished(jobId, jobTitle, false, msg)
+                            return@use Result.failure(IOException(msg))
+                        }
+                        channel.position(offset)
+                        val want = minOf(safeBlock.toLong(), totalSize - offset).toInt()
+                        val bb = ByteBuffer.wrap(readBuf, 0, want)
+                        var readTotal = 0
+                        while (readTotal < want) {
+                            val r = channel.read(bb)
+                            if (r <= 0) break
+                            readTotal += r
+                        }
+                        writeStreamChunkInternal(localId, remoteId, readBuf, readTotal, token)
+                        sentBytes = (sentBytes + readTotal).coerceAtMost(totalSize)
+                        val snap = tracker.update(sentBytes)
+                        hooks.onJobProgress(
+                            jobId = jobId,
+                            title = jobTitle,
+                            detail = snap.phase,
+                            bytesDone = snap.bytesDone,
+                            totalBytes = snap.totalBytes,
+                            speedMBps = snap.speedMBps,
+                            etaSeconds = snap.etaSeconds
+                        )
+                        onProgress(snap)
+                    }
                 }
             }
+            @Suppress("UNREACHABLE_CODE")
+            Result.failure(IOException("Sideload stream ended unexpectedly."))
         }
+    } catch (ce: kotlinx.coroutines.CancellationException) {
+        hooks.onJobCancelled(jobId, jobTitle, "Sideload cancelled.")
+        throw ce
+    } catch (e: Exception) {
+        hooks.onJobFinished(jobId, jobTitle, false, e.message ?: "Sideload failed.")
+        Result.failure(e)
     }
 }
 
