@@ -244,6 +244,30 @@ class MainActivity : ComponentActivity() {
         uri?.let { viewModel.onSignedSlaBinPicked(it) }
     }
 
+    private val importLegacyDaMapLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        uri?.let { viewModel.importLegacyDaMapFromUri(it) }
+    }
+
+    private val importMtkErrorsLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        uri?.let { viewModel.importMtkErrorCatalogFromUri(it) }
+    }
+
+    private val importSlaKeyringLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        uri?.let { viewModel.importSlaKeyringFromUri(it) }
+    }
+
+    private val pickPreloaderFolderLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        uri?.let { viewModel.indexPreloaderFolderFromUri(it) }
+    }
+
     override fun onStart() {
         super.onStart()
         viewModel.onStart()
@@ -327,7 +351,11 @@ class MainActivity : ComponentActivity() {
                         pendingSlaChallengeBytes = ctx.challengeBytes
                         exportSlaChallengeLauncher.launch("sla_challenge_${ctx.hwCodeHex.ifBlank { "mtk" }}.bin")
                     },
-                    onPickSignedSlaBin = { pickSignedSlaBinLauncher.launch(arrayOf("*/*")) }
+                    onPickSignedSlaBin = { pickSignedSlaBinLauncher.launch(arrayOf("*/*")) },
+                    onImportLegacyDaMap = { importLegacyDaMapLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                    onImportErrorCatalog = { importMtkErrorsLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                    onImportSlaKeyring = { importSlaKeyringLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                    onPickPreloaderFolder = { pickPreloaderFolderLauncher.launch(null) }
                 )
             }
         }
@@ -358,7 +386,11 @@ private fun MtkRescueApp(
     onImportChipProfiles: () -> Unit,
     onExportChipProfiles: () -> Unit,
     onExportSlaChallenge: (com.example.core.mtk.SlaChallengeContext) -> Unit,
-    onPickSignedSlaBin: () -> Unit
+    onPickSignedSlaBin: () -> Unit,
+    onImportLegacyDaMap: () -> Unit = {},
+    onImportErrorCatalog: () -> Unit = {},
+    onImportSlaKeyring: () -> Unit = {},
+    onPickPreloaderFolder: () -> Unit = {}
 ) {
     val sem = LocalTelemetryColors.current
     val haptics = LocalHapticFeedback.current
@@ -404,6 +436,11 @@ private fun MtkRescueApp(
     val adbState by viewModel.adbState.collectAsStateWithLifecycle()
     val adbKeyFingerprint by viewModel.adbKeyFingerprint.collectAsStateWithLifecycle()
     val chipProfilesCustomCount by viewModel.chipProfilesCustomCount.collectAsStateWithLifecycle()
+    val legacyDaMap by viewModel.legacyDaMap.collectAsStateWithLifecycle()
+    val errorCatalogUserCount by viewModel.errorCatalogUserCount.collectAsStateWithLifecycle()
+    val slaKeyringCount by viewModel.slaKeyringCount.collectAsStateWithLifecycle()
+    val preloaderIndexCount by viewModel.preloaderIndexCount.collectAsStateWithLifecycle()
+    val partitionTableReport by viewModel.partitionTableReport.collectAsStateWithLifecycle()
     val targetFilesVisible by viewModel.targetFilesVisible.collectAsStateWithLifecycle()
     val targetFilesPath by viewModel.targetFilesPath.collectAsStateWithLifecycle()
     val targetFilesEntries by viewModel.targetFilesEntries.collectAsStateWithLifecycle()
@@ -702,7 +739,10 @@ private fun MtkRescueApp(
                             onImportXmlV6Json = viewModel::importXmlV6Schema,
                             onExportXmlV6Json = viewModel::exportXmlV6Schema,
                             onResetXmlV6Schema = viewModel::resetXmlV6Schema,
-                            onClearAuthHistory = viewModel::clearAuthHistory
+                            onClearAuthHistory = viewModel::clearAuthHistory,
+                            slaKeyringCount = slaKeyringCount,
+                            onImportSlaKeyring = onImportSlaKeyring,
+                            onClearSlaKeyring = viewModel::clearSlaKeyring
                         )
                         AppNavTab.FLASH -> FlashHubScreen(
                             fastbootState = fastbootState,
@@ -875,6 +915,20 @@ private fun MtkRescueApp(
             onImportChipProfiles = onImportChipProfiles,
             onExportChipProfiles = onExportChipProfiles,
             onClearCustomChipProfiles = viewModel::clearCustomChipProfiles,
+            legacyDaStatus = if (legacyDaMap.isReady()) "Ready (${legacyDaMap.label})" else "UNSET (${legacyDaMap.missingCommands().size} missing)",
+            legacyDaConfigured = legacyDaMap.isReady() || legacyDaMap.missingCommands().size < 8,
+            errorCatalogCount = errorCatalogUserCount,
+            errorCatalogBuiltIn = com.example.core.mtk.MtkErrorCatalog.BUILT_IN_ENTRIES.size,
+            slaKeyringCount = slaKeyringCount,
+            preloaderIndexCount = preloaderIndexCount,
+            onImportLegacyDaMap = onImportLegacyDaMap,
+            onClearLegacyDaMap = viewModel::clearLegacyDaMap,
+            onImportErrorCatalog = onImportErrorCatalog,
+            onClearErrorCatalog = viewModel::clearMtkErrorCatalog,
+            onImportSlaKeyring = onImportSlaKeyring,
+            onClearSlaKeyring = viewModel::clearSlaKeyring,
+            onPickPreloaderFolder = onPickPreloaderFolder,
+            onClearPreloaderIndex = viewModel::clearPreloaderIndex,
             onOpenSetup = {
                 showSettingsScreen = false
                 showSetupScreen = true
@@ -1149,6 +1203,13 @@ private fun MtkRescueApp(
             onPickSignedBinFile = onPickSignedSlaBin,
             onCancel = viewModel::cancelSlaChallenge,
             externalError = slaChallengeError
+        )
+    }
+
+    partitionTableReport?.let { report ->
+        com.example.ui.components.PartitionTableSheet(
+            report = report,
+            onDismiss = viewModel::dismissPartitionTableReport
         )
     }
 }

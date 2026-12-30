@@ -49,14 +49,22 @@ import com.example.core.mtk.DaInspectionResult
 import com.example.core.mtk.DaInspector
 import com.example.core.mtk.DaProtocolType
 import com.example.core.mtk.DaSafetyGuard
+import com.example.core.mtk.LegacyDaCommandMap
+import com.example.core.mtk.LegacyDaEngine
 import com.example.core.mtk.ManualHexSlaSigner
 import com.example.core.mtk.MtkDaSession
 import com.example.core.mtk.MtkDeviceTelemetry
+import com.example.core.mtk.MtkErrorCatalog
 import com.example.core.mtk.MtkProtocol
 import com.example.core.mtk.MtkResult
+import com.example.core.mtk.PartitionTableParser
+import com.example.core.mtk.PartitionTableReport
+import com.example.core.mtk.PreloaderEmiMatcher
 import com.example.core.mtk.SafetyTier
 import com.example.core.mtk.ScatterParser
+import com.example.core.mtk.SeccfgInspector
 import com.example.core.mtk.SlaChallengeContext
+import com.example.core.mtk.SlaKeyring
 import com.example.core.mtk.TargetConfig
 import com.example.core.mtk.XFlashCommandMap
 import com.example.core.mtk.XFlashProtocol
@@ -247,6 +255,17 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
         logger = logger,
         schemaProvider = { _xmlV6Schema.value }
     )
+    private val mtkErrorCatalog = MtkErrorCatalog(File(app.filesDir, MtkErrorCatalog.FILE_NAME))
+    private val slaKeyring = SlaKeyring(File(app.filesDir, SlaKeyring.FILE_NAME))
+    private val preloaderEmiMatcher = PreloaderEmiMatcher(File(app.filesDir, PreloaderEmiMatcher.CACHE_FILE_NAME))
+    private val legacyDaMapFile = File(app.filesDir, LegacyDaCommandMap.FILE_NAME)
+    private val _legacyDaMap = MutableStateFlow(loadSavedLegacyDaMap())
+    val legacyDaMap: StateFlow<LegacyDaCommandMap> = _legacyDaMap.asStateFlow()
+    private val legacyDaEngine = LegacyDaEngine(
+        usb = usbTransport,
+        logger = logger,
+        mapProvider = { _legacyDaMap.value }
+    )
     private val fastbootEngine = FastbootEngine(usbTransport, logger)
 
     val usbSnapshot: StateFlow<UsbDeviceSnapshot> = usbTransport.snapshot
@@ -343,10 +362,23 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile
     private var pendingSlaDeferred: CompletableDeferred<ByteArray?>? = null
 
+    private val _errorCatalogUserCount = MutableStateFlow(mtkErrorCatalog.userEntryCount())
+    val errorCatalogUserCount: StateFlow<Int> = _errorCatalogUserCount.asStateFlow()
+
+    private val _slaKeyringCount = MutableStateFlow(slaKeyring.count())
+    val slaKeyringCount: StateFlow<Int> = _slaKeyringCount.asStateFlow()
+
+    private val _preloaderIndexCount = MutableStateFlow(preloaderEmiMatcher.getCount())
+    val preloaderIndexCount: StateFlow<Int> = _preloaderIndexCount.asStateFlow()
+
+    private val _partitionTableReport = MutableStateFlow<PartitionTableReport?>(null)
+    val partitionTableReport: StateFlow<PartitionTableReport?> = _partitionTableReport.asStateFlow()
+
     private val activeDaSession: MtkDaSession
         get() = when (_activeDaProtocol.value) {
             DaProtocolType.V5_XFLASH -> xflashV5Engine
             DaProtocolType.V6_XML -> xmlV6Engine
+            DaProtocolType.LEGACY_MTK -> legacyDaEngine
         }
 
     private val _fastbootState = MutableStateFlow(FastbootUiState())
@@ -498,6 +530,122 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
         ChipProfileRegistry.clearCustomProfiles()
         _chipProfilesCustomCount.value = 0
         logger.info("CORE", "Cleared custom chip profiles (kept built-in 0x0707).")
+    }
+
+    private fun loadSavedLegacyDaMap(): LegacyDaCommandMap {
+        if (!legacyDaMapFile.exists() || legacyDaMapFile.length() > LegacyDaCommandMap.MAX_JSON_BYTES) {
+            return LegacyDaCommandMap()
+        }
+        return runCatching {
+            LegacyDaCommandMap.parseJson(legacyDaMapFile.readText(Charsets.UTF_8)).getOrNull()
+        }.getOrNull() ?: LegacyDaCommandMap()
+    }
+
+    fun importLegacyDaMapFromUri(uri: Uri) {
+        vmScope.launch(Dispatchers.IO) {
+            readJsonSafely(uri, LegacyDaCommandMap.MAX_JSON_BYTES, "legacy_da_map.json").fold(
+                onSuccess = { text ->
+                    LegacyDaCommandMap.parseJson(text).fold(
+                        onSuccess = { map ->
+                            legacyDaMapFile.writeText(text, Charsets.UTF_8)
+                            _legacyDaMap.value = map
+                            logger.info("DA", "Imported legacy_da_map.json (${map.label}, missing=${map.missingCommands().size}).")
+                        },
+                        onFailure = { e -> logger.error("DA", "legacy_da_map.json rejected: ${e.message}") }
+                    )
+                },
+                onFailure = { e -> logger.error("DA", "Failed reading legacy_da_map.json: ${e.message}") }
+            )
+        }
+    }
+
+    fun clearLegacyDaMap() {
+        if (legacyDaMapFile.exists()) runCatching { legacyDaMapFile.delete() }
+        _legacyDaMap.value = LegacyDaCommandMap()
+        logger.info("DA", "Cleared legacy_da_map.json (reset to UNSET).")
+    }
+
+    fun importMtkErrorCatalogFromUri(uri: Uri) {
+        vmScope.launch(Dispatchers.IO) {
+            readJsonSafely(uri, MtkErrorCatalog.MAX_JSON_BYTES, "mtk_errors.json").fold(
+                onSuccess = { text ->
+                    mtkErrorCatalog.importJson(text).fold(
+                        onSuccess = { count ->
+                            _errorCatalogUserCount.value = mtkErrorCatalog.userEntryCount()
+                            logger.info("CORE", "Imported $count MediaTek error code(s) into mtk_errors.json.")
+                        },
+                        onFailure = { e -> logger.error("CORE", "mtk_errors.json rejected: ${e.message}") }
+                    )
+                },
+                onFailure = { e -> logger.error("CORE", "Failed reading mtk_errors.json: ${e.message}") }
+            )
+        }
+    }
+
+    fun clearMtkErrorCatalog() {
+        mtkErrorCatalog.clearUserEntries()
+        _errorCatalogUserCount.value = 0
+        logger.info("CORE", "Cleared imported mtk_errors.json entries (kept 3 verified built-ins).")
+    }
+
+    fun importSlaKeyringFromUri(uri: Uri) {
+        vmScope.launch(Dispatchers.IO) {
+            readJsonSafely(uri, SlaKeyring.MAX_JSON_BYTES, "sla_keys.json").fold(
+                onSuccess = { text ->
+                    slaKeyring.importJson(text).fold(
+                        onSuccess = { count ->
+                            _slaKeyringCount.value = slaKeyring.count()
+                            logger.info("AUTH", "Imported $count authorized SLA key(s) into app-private keyring (private exponents never logged).")
+                        },
+                        onFailure = { e -> logger.error("AUTH", "sla_keys.json rejected: ${e.message}") }
+                    )
+                },
+                onFailure = { e -> logger.error("AUTH", "Failed reading sla_keys.json: ${e.message}") }
+            )
+        }
+    }
+
+    fun clearSlaKeyring() {
+        slaKeyring.clear()
+        _slaKeyringCount.value = 0
+        logger.info("AUTH", "Cleared app-private SLA keyring.")
+    }
+
+    fun indexPreloaderFolderFromUri(treeUri: Uri) {
+        vmScope.launch(Dispatchers.IO) {
+            val resolver = getApplication<Application>().contentResolver
+            runCatching {
+                resolver.takePersistableUriPermission(
+                    treeUri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            preloaderEmiMatcher.indexSafTree(resolver, treeUri).fold(
+                onSuccess = { count ->
+                    _preloaderIndexCount.value = count
+                    logger.info("EMI", "Indexed $count Preloader/EMI file(s) from selected folder.")
+                },
+                onFailure = { e -> logger.error("EMI", "Failed indexing Preloader/EMI folder: ${e.message}") }
+            )
+        }
+    }
+
+    fun clearPreloaderIndex() {
+        preloaderEmiMatcher.clear()
+        _preloaderIndexCount.value = 0
+        logger.info("EMI", "Cleared Preloader/EMI folder index.")
+    }
+
+    fun dismissPartitionTableReport() {
+        _partitionTableReport.value = null
+    }
+
+    private fun readJsonSafely(uri: Uri, maxBytes: Int, label: String): Result<String> = runCatching {
+        getApplication<Application>().contentResolver.openInputStream(uri)?.use { stream ->
+            val buf = stream.readNBytes(maxBytes + 1)
+            if (buf.size > maxBytes) throw IOException("$label exceeds ${maxBytes / 1024} KiB safety limit.")
+            String(buf, Charsets.UTF_8)
+        } ?: throw IOException("Could not open selected $label.")
     }
 
     fun openTargetFiles(initialPath: String? = null) {
@@ -3116,6 +3264,65 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
 
+        if (trimmed.startsWith("mtkerr ", ignoreCase = true)) {
+            val tok = trimmed.substringAfter(" ").trim()
+            val code = MtkErrorCatalog.parseCodeToken(tok)
+            if (code == null) {
+                appendTerminal(TerminalLineKind.FAIL, "Usage: mtkerr <0xCODE> (e.g. mtkerr 0x1D18)")
+            } else {
+                val desc = mtkErrorCatalog.describe(code)
+                appendTerminal(TerminalLineKind.INFO, desc.summaryLine + "\nNext: " + desc.nextStep)
+            }
+            return
+        }
+
+        if (trimmed.equals("emi match", ignoreCase = true)) {
+            val hwHex = _mtkTelemetry.value.hwCode?.toHex16()
+            val fam = _mtkTelemetry.value.chipProfile?.name
+            val ranked = preloaderEmiMatcher.rankMatches(hwCodeHex = hwHex, chipFamily = fam)
+            if (ranked.isEmpty()) {
+                appendTerminal(TerminalLineKind.INFO, "No Preloader/EMI folder indexed. Use Settings -> Protocol & Reference Maps -> Preloader / EMI Folder.")
+            } else {
+                val out = buildString {
+                    appendLine("Ranked Preloader/EMI matches (HW_CODE=${hwHex ?: "unread"}):")
+                    ranked.take(8).forEachIndexed { idx, c ->
+                        appendLine("  ${idx + 1}. [${c.score}] ${c.entry.fileName} (${c.entry.category}) — ${c.rationale}")
+                    }
+                }.trimEnd()
+                appendTerminal(TerminalLineKind.INFO, out)
+            }
+            return
+        }
+
+        if (trimmed.startsWith("gpt ", ignoreCase = true)) {
+            val targetName = trimmed.substringAfter(" ").trim()
+            val file = resolveTerminalLocalFile(targetName)
+            if (file == null) {
+                appendTerminal(TerminalLineKind.FAIL, "File '$targetName' not found in current dir or attached files.")
+                return
+            }
+            vmScope.launch(Dispatchers.IO) {
+                val report = PartitionTableParser.parseFile(file)
+                _partitionTableReport.value = report
+                appendTerminal(TerminalLineKind.INFO, report.toReadableText().trimEnd())
+            }
+            return
+        }
+
+        if (trimmed.startsWith("seccfg ", ignoreCase = true)) {
+            val targetName = trimmed.substringAfter(" ").trim()
+            val file = resolveTerminalLocalFile(targetName)
+            if (file == null) {
+                appendTerminal(TerminalLineKind.FAIL, "File '$targetName' not found in current dir or attached files.")
+                return
+            }
+            vmScope.launch(Dispatchers.IO) {
+                val report = SeccfgInspector.inspectFile(file)
+                appendTerminal(TerminalLineKind.INFO, report.toReadableText().trimEnd())
+            }
+            return
+        }
+
         when (val cmd = FastbootCommandParser.parse(trimmed)) {
             ParsedTerminalCommand.Clear -> {
                 clearTerminal()
@@ -4633,10 +4840,28 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
             }
+            "legacy" -> {
+                _activeDaProtocol.value = DaProtocolType.LEGACY_MTK
+                val map = _legacyDaMap.value
+                val missing = map.missingCommands()
+                appendTerminal(
+                    TerminalLineKind.INFO,
+                    "Switched active DA engine to Legacy MTK (${map.label}). " +
+                        if (missing.isEmpty()) "Map ready." else "Unset keys (${missing.size}): ${missing.joinToString(", ")}"
+                )
+            }
             else -> appendTerminal(
                 TerminalLineKind.FAIL,
-                "Unknown da subcommand '$sub'. Available: da info | da schema | da read <part> [bytes] | da write <part> <file>"
+                "Unknown da subcommand '$sub'. Available: da info | da schema | da legacy | da read <part> [bytes] | da write <part> <file>"
             )
         }
+    }
+
+    private fun resolveTerminalLocalFile(targetName: String): File? {
+        val attached = _attachedTerminalFiles.value.firstOrNull {
+            it.name.equals(targetName, ignoreCase = true)
+        }
+        return attached?.let { File(it.path).takeIf { f -> f.exists() && f.isFile } }
+            ?: File(_terminalCwd.value, targetName).takeIf { it.exists() && it.isFile }
     }
 }

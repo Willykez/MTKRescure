@@ -325,6 +325,41 @@ object ConsoleCommands {
             shortHelp = "Show TARGET_CONFIG SBC/SLA/DAA flags & loaded credential summary",
             requiresMode = CommandModeReq.ANY,
             autocompleteHints = listOf("auth status")
+        ),
+        ConsoleCommandSpec(
+            name = "gpt",
+            syntax = "gpt <file>",
+            shortHelp = "Parse GPT / MBR / EBR / PMT partition table (read-only)",
+            requiresMode = CommandModeReq.ANY,
+            autocompleteHints = listOf("gpt ")
+        ),
+        ConsoleCommandSpec(
+            name = "seccfg",
+            syntax = "seccfg <file>",
+            shortHelp = "Inspect MediaTek seccfg header & lock state (read-only)",
+            requiresMode = CommandModeReq.ANY,
+            autocompleteHints = listOf("seccfg ")
+        ),
+        ConsoleCommandSpec(
+            name = "emi match",
+            syntax = "emi match",
+            shortHelp = "Rank indexed Preloader/EMI candidates for active HW_CODE",
+            requiresMode = CommandModeReq.ANY,
+            autocompleteHints = listOf("emi match")
+        ),
+        ConsoleCommandSpec(
+            name = "mtkerr",
+            syntax = "mtkerr <code>",
+            shortHelp = "Lookup MediaTek status code in built-in + imported mtk_errors.json",
+            requiresMode = CommandModeReq.ANY,
+            autocompleteHints = listOf("mtkerr 0x1D18", "mtkerr 0xC0020053")
+        ),
+        ConsoleCommandSpec(
+            name = "da legacy",
+            syntax = "da legacy",
+            shortHelp = "Show Legacy MTK DA map readiness & switch active session engine",
+            requiresMode = CommandModeReq.ANY,
+            autocompleteHints = listOf("da legacy")
         )
     )
 

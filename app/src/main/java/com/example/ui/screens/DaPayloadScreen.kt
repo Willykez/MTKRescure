@@ -141,7 +141,10 @@ fun DaPayloadScreen(
     onImportXmlV6Json: (String) -> Result<XmlV6Schema> = { Result.failure(IllegalStateException("Not wired")) },
     onExportXmlV6Json: () -> String = { xmlV6Schema.toJson() },
     onResetXmlV6Schema: () -> Unit = {},
-    onClearAuthHistory: () -> Unit = {}
+    onClearAuthHistory: () -> Unit = {},
+    slaKeyringCount: Int = 0,
+    onImportSlaKeyring: () -> Unit = {},
+    onClearSlaKeyring: () -> Unit = {}
 ) {
     val sem = LocalTelemetryColors.current
     val isRunning = operationState is OperationState.Running
@@ -338,6 +341,33 @@ fun DaPayloadScreen(
                                 "Interactive Manual Hex / .bin Prompt",
                                 valueColor = sem.textSecondary
                             )
+                            TelemetryKeyValue(
+                                "SLA Keyring",
+                                if (slaKeyringCount == 0) "0 keys (none bundled)" else "$slaKeyringCount imported key(s)",
+                                valueColor = if (slaKeyringCount > 0) sem.okTeal else sem.textSecondary
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = onImportSlaKeyring,
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.weight(1f).height(48.dp).testTag("da_import_sla_keyring")
+                                ) {
+                                    Text("Import sla_keys.json", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                if (slaKeyringCount > 0) {
+                                    OutlinedButton(
+                                        onClick = onClearSlaKeyring,
+                                        shape = RoundedCornerShape(8.dp),
+                                        border = BorderStroke(1.dp, sem.warning.copy(alpha = 0.5f)),
+                                        modifier = Modifier.height(48.dp).testTag("da_clear_sla_keyring")
+                                    ) {
+                                        Text("Clear", color = sem.warning, maxLines = 1)
+                                    }
+                                }
+                            }
                         }
                     }
 

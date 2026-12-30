@@ -71,6 +71,40 @@ data class DaInspectionResult(
         return entries.firstOrNull { (it.hwCode and 0xFFFF) == masked && it.valid }
             ?: entries.firstOrNull { (it.hwCode and 0xFFFF) == masked }
     }
+
+    /**
+     * Exact/compatible match against (hwCode, hwSubCode, hwVer, swVer), mirroring daconfig.py rules:
+     * matches strictly on header fields parsed from magic bytes (never filenames).
+     */
+    fun findEntry(
+        hwCode: Int?,
+        hwSubCode: Int? = null,
+        hwVer: Int? = null,
+        swVer: Int? = null
+    ): DaEntryInfo? {
+        if (hwCode == null) return null
+        val maskedHw = hwCode and 0xFFFF
+        val candidates = entries.filter { (it.hwCode and 0xFFFF) == maskedHw }
+        if (candidates.isEmpty()) return null
+        if (hwSubCode != null) {
+            val sub = hwSubCode and 0xFFFF
+            val exact = candidates.firstOrNull {
+                (it.hwSubCode and 0xFFFF) == sub &&
+                    (hwVer == null || hwVer == 0 || it.hwVer == (hwVer and 0xFFFF)) &&
+                    (swVer == null || swVer == 0 || it.swVer == (swVer and 0xFFFF)) &&
+                    it.valid
+            }
+            if (exact != null) return exact
+            val compat = candidates.firstOrNull {
+                (it.hwSubCode and 0xFFFF) == sub &&
+                    (hwVer == null || hwVer == 0 || it.hwVer <= (hwVer and 0xFFFF)) &&
+                    (swVer == null || swVer == 0 || it.swVer <= (swVer and 0xFFFF)) &&
+                    it.valid
+            }
+            if (compat != null) return compat
+        }
+        return candidates.firstOrNull { it.valid } ?: candidates.firstOrNull()
+    }
 }
 
 /**
@@ -82,6 +116,7 @@ object DaInspector {
     private const val PREVIEW_BYTES = 256
     private const val MAX_SAFE_ENTRIES = 64
     private const val V5_DA_ENTRY_MAGIC = 0xDADA
+    private const val V5_ENTRY_HEADER_SIZE_OLD = 0xD8
     private const val V5_ENTRY_HEADER_SIZE = 0xDC
     private const val V6_ENTRY_HEADER_SIZE = 0x40
 
@@ -173,17 +208,19 @@ object DaInspector {
         entryCount: Int,
         outEntries: MutableList<DaEntryInfo>
     ): Boolean = try {
+        val detectedStride = detectV5EntryStride(resolver, uri, entryCount)
+        val oldLdr = detectedStride == V5_ENTRY_HEADER_SIZE_OLD
         resolver.openInputStream(uri)?.use { s2 ->
             skipExact(s2, HEADER_SIZE.toLong())
             for (i in 0 until entryCount) {
-                val rec = readUpTo(s2, V5_ENTRY_HEADER_SIZE)
+                val rec = readUpTo(s2, detectedStride)
                 if (rec.size < 0x38) break
                 val rb = ByteBuffer.wrap(rec).order(ByteOrder.LITTLE_ENDIAN)
                 val magic = rb.getShort(0x00).toInt() and 0xFFFF
                 val hwCode = rb.getShort(0x02).toInt() and 0xFFFF
                 val hwSub = rb.getShort(0x04).toInt() and 0xFFFF
                 val hwVer = rb.getShort(0x06).toInt() and 0xFFFF
-                val swVer = rb.getShort(0x08).toInt() and 0xFFFF
+                val swVer = if (oldLdr) 0 else rb.getShort(0x08).toInt() and 0xFFFF
                 // Region 0 (DA1)
                 val regOffset = rb.getInt(0x28).toLong() and 0xFFFFFFFFL
                 val regLen = rb.getInt(0x2C).toLong() and 0xFFFFFFFFL
@@ -229,6 +266,87 @@ object DaInspector {
         false
     } catch (_: Exception) {
         true
+    }
+
+    /** Detects legacy 0xD8 vs standard 0xDC DA entry stride strictly by checking 0xDADA magic bytes. */
+    private fun detectV5EntryStride(resolver: ContentResolver, uri: Uri, entryCount: Int): Int {
+        if (entryCount < 2) return V5_ENTRY_HEADER_SIZE
+        return try {
+            resolver.openInputStream(uri)?.use { stream ->
+                skipExact(stream, (HEADER_SIZE + V5_ENTRY_HEADER_SIZE_OLD).toLong())
+                val probe = readUpTo(stream, 2)
+                if (probe.size == 2 && (probe[0].toInt() and 0xFF) == 0xDA && (probe[1].toInt() and 0xFF) == 0xDA) {
+                    V5_ENTRY_HEADER_SIZE_OLD
+                } else {
+                    V5_ENTRY_HEADER_SIZE
+                }
+            } ?: V5_ENTRY_HEADER_SIZE
+        } catch (_: Exception) {
+            V5_ENTRY_HEADER_SIZE
+        }
+    }
+
+    data class ExtractedEmi(val version: Int, val emiBytes: ByteArray)
+
+    /**
+     * Pure-Kotlin port of `daconfig.py:m_extract_emi`.
+     * Extracts EMI version and payload from a full Preloader binary containing `MMM\x01\x38`
+     * and `MTK_BLOADER_INFO_v` / `MTK_BIN`. Returns null if structure does not match.
+     */
+    fun extractEmiFromPreloader(data: ByteArray, xflashDirect: Boolean = true): ExtractedEmi? {
+        if (data.size < 0x40) return null
+        var slice = data
+        val mmmMagic = byteArrayOf(0x4D, 0x4D, 0x4D, 0x01, 0x38, 0x00, 0x00, 0x00)
+        val mmmIdx = indexOfBytes(slice, mmmMagic)
+        if (mmmIdx >= 0 && slice.size >= mmmIdx + 0x30) {
+            slice = slice.copyOfRange(mmmIdx, slice.size)
+            val bb = ByteBuffer.wrap(slice).order(ByteOrder.LITTLE_ENDIAN)
+            val mlen = bb.getInt(0x20)
+            val sigLen = bb.getInt(0x2C)
+            val end = mlen - sigLen
+            if (end in 8..slice.size) {
+                slice = slice.copyOfRange(0, end)
+                var dramSize = ByteBuffer.wrap(slice, slice.size - 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                if (dramSize == 0 && slice.size > 0x804) {
+                    slice = slice.copyOfRange(0, slice.size - 0x800)
+                    dramSize = ByteBuffer.wrap(slice, slice.size - 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                }
+                if (dramSize in 1 until (slice.size - 4)) {
+                    slice = slice.copyOfRange(slice.size - dramSize - 4, slice.size - 4)
+                }
+            }
+        }
+        val bldrSig = "MTK_BLOADER_INFO_v".toByteArray(Charsets.US_ASCII)
+        val bldrIdx = indexOfBytes(slice, bldrSig)
+        if (bldrIdx < 0) return null
+        val verStart = bldrIdx + bldrSig.size
+        val verEnd = minOf(verStart + 2, slice.size)
+        val verDigits = slice.copyOfRange(verStart, verEnd).takeWhile { it in '0'.code.toByte()..'9'.code.toByte() }
+            .toByteArray().toString(Charsets.US_ASCII)
+        val version = verDigits.toIntOrNull() ?: 0
+        if (bldrIdx == 0 && xflashDirect) {
+            return ExtractedEmi(version, slice)
+        }
+        val mtkBinIdx = indexOfBytes(slice, "MTK_BIN".toByteArray(Charsets.US_ASCII))
+        if (mtkBinIdx >= 0 && mtkBinIdx + 0x0C < slice.size) {
+            return ExtractedEmi(version, slice.copyOfRange(mtkBinIdx + 0x0C, slice.size))
+        }
+        return null
+    }
+
+    private fun indexOfBytes(haystack: ByteArray, needle: ByteArray): Int {
+        if (needle.isEmpty() || needle.size > haystack.size) return -1
+        for (i in 0..haystack.size - needle.size) {
+            var ok = true
+            for (j in needle.indices) {
+                if (haystack[i + j] != needle[j]) {
+                    ok = false
+                    break
+                }
+            }
+            if (ok) return i
+        }
+        return -1
     }
 
     private fun parseV6HeaderRegions(

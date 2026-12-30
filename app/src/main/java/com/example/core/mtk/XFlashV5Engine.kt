@@ -410,13 +410,21 @@ class XFlashV5Engine(
             le == STATUS_OK -> MtkResult.Ok(Unit)
             le == STATUS_PRELOADER_PATCHED -> MtkResult.Err(MtkError.PreloaderPatched0x1d18(atStage = stage))
             unsignedLe == STATUS_ANTI_ROLLBACK -> MtkResult.Err(MtkError.AntiRollback0xc0020053(atStage = stage))
-            else -> MtkResult.Err(
-                MtkError.ProtocolError(
-                    atStage = stage,
-                    statusCode = unsignedLe,
-                    reason = "XFlash error (LE=${le.toHex32()}, BE=${be.toHex32()})"
+            else -> {
+                val desc = MtkErrorCatalog.describe(unsignedLe)
+                val reason = if (desc.known) {
+                    "XFlash ${desc.name}: ${desc.description} (LE=${le.toHex32()}, BE=${be.toHex32()})"
+                } else {
+                    "XFlash error (LE=${le.toHex32()}, BE=${be.toHex32()}) — ${desc.description}"
+                }
+                MtkResult.Err(
+                    MtkError.ProtocolError(
+                        atStage = stage,
+                        statusCode = unsignedLe,
+                        reason = reason
+                    )
                 )
-            )
+            }
         }
     }
 }

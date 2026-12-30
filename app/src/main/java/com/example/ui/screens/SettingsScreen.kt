@@ -126,6 +126,20 @@ fun SettingsScreen(
     onImportChipProfiles: () -> Unit = {},
     onExportChipProfiles: () -> Unit = {},
     onClearCustomChipProfiles: () -> Unit = {},
+    legacyDaStatus: String = "UNSET",
+    legacyDaConfigured: Boolean = false,
+    errorCatalogCount: Int = 0,
+    errorCatalogBuiltIn: Int = 3,
+    slaKeyringCount: Int = 0,
+    preloaderIndexCount: Int = 0,
+    onImportLegacyDaMap: () -> Unit = {},
+    onClearLegacyDaMap: () -> Unit = {},
+    onImportErrorCatalog: () -> Unit = {},
+    onClearErrorCatalog: () -> Unit = {},
+    onImportSlaKeyring: () -> Unit = {},
+    onClearSlaKeyring: () -> Unit = {},
+    onPickPreloaderFolder: () -> Unit = {},
+    onClearPreloaderIndex: () -> Unit = {},
     onOpenSetup: () -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier
@@ -774,6 +788,24 @@ fun SettingsScreen(
                         }
                     }
                 }
+
+                // === PROTOCOL & REFERENCE MAPS (JSON) ===
+                com.example.ui.components.ProtocolMapsSettingsCard(
+                    legacyDaStatus = legacyDaStatus,
+                    legacyDaConfigured = legacyDaConfigured,
+                    errorCatalogCount = errorCatalogCount,
+                    errorCatalogBuiltIn = errorCatalogBuiltIn,
+                    slaKeyringCount = slaKeyringCount,
+                    preloaderIndexCount = preloaderIndexCount,
+                    onImportLegacyDaMap = onImportLegacyDaMap,
+                    onClearLegacyDaMap = onClearLegacyDaMap,
+                    onImportErrorCatalog = onImportErrorCatalog,
+                    onClearErrorCatalog = onClearErrorCatalog,
+                    onImportSlaKeyring = onImportSlaKeyring,
+                    onClearSlaKeyring = onClearSlaKeyring,
+                    onPickPreloaderFolder = onPickPreloaderFolder,
+                    onClearPreloaderIndex = onClearPreloaderIndex
+                )
 
                 // === SETUP & DEVICE READINESS ===
                 OutlinedButton(

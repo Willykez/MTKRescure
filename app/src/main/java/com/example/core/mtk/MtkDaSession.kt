@@ -7,7 +7,8 @@ import java.util.Locale
 
 enum class DaProtocolType(val label: String) {
     V5_XFLASH("V5 XFlash"),
-    V6_XML("V6 XML")
+    V6_XML("V6 XML"),
+    LEGACY_MTK("Legacy MTK")
 }
 
 data class DaDeviceStorageInfo(
@@ -18,7 +19,8 @@ data class DaDeviceStorageInfo(
     val ramSizeBytes: Long = 0L,
     val daVersion: String = "Unknown",
     val chipIdHex: String = "",
-    val rawSummary: String = ""
+    val rawSummary: String = "",
+    val storageInfo: MtkStorageInfo? = null
 )
 
 data class DaSessionCapabilities(
