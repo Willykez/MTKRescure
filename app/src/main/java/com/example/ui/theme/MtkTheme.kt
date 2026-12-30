@@ -589,19 +589,19 @@ fun MtkThemeBackdrop(
         if (isIosGlass) {
             if (useHardwareOrbBlur) {
                 val orbAlpha = when {
-                    tokens.isAmoled -> 0.28f
-                    sem.isDark -> 0.34f
-                    else -> 0.24f
+                    tokens.isAmoled -> 0.34f
+                    sem.isDark -> 0.44f
+                    else -> 0.32f
                 }
                 val tealAlpha = when {
-                    tokens.isAmoled -> 0.20f
-                    sem.isDark -> 0.26f
-                    else -> 0.18f
+                    tokens.isAmoled -> 0.24f
+                    sem.isDark -> 0.34f
+                    else -> 0.24f
                 }
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
-                        .blur(54.dp)
+                        .blur(48.dp)
                 ) {
                     drawCircle(
                         brush = Brush.radialGradient(

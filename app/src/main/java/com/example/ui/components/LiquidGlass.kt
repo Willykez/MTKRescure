@@ -65,11 +65,17 @@ class LiquidGlassBackdropState internal constructor(
 )
 
 /**
- * CompositionLocal providing the root [LiquidGlassBackdropState] captured behind floating chrome.
- * Always keep floating chrome as a sibling outside `.liquidGlassBackdropSource(...)` to prevent
- * recursive layer capture.
+ * Pure background layer (aurora/gradient only, zero foreground UI) sampled by in-screen controls
+ * (`PrismalSegmentedControl`, `PrismalGlassToggle`, `PrismalGlassSlider`) to prevent recursive
+ * self-capture.
  */
 val LocalLiquidGlassBackdrop = staticCompositionLocalOf<LiquidGlassBackdropState?> { null }
+
+/**
+ * Full-page layer (aurora + scrolling `Scaffold` content) sampled strictly by sibling floating
+ * chrome (such as `FloatingTabBar`) outside `.liquidGlassBackdropSource(...)`.
+ */
+val LocalLiquidChromeBackdrop = staticCompositionLocalOf<LiquidGlassBackdropState?> { null }
 
 @Composable
 fun rememberLiquidGlassBackdrop(): LiquidGlassBackdropState {
@@ -116,7 +122,8 @@ fun LiquidGlassChromeBox(
     val density = LocalDensity.current
     val allowMotion = tokens.state.motionLevel == MotionLevel.FULL
     val isIosGlass = tokens.state.visualSkin == VisualSkin.IOS_LIQUID_GLASS
-    val activeBackdrop: PrismalBackdrop? = (backdropOverride ?: LocalLiquidGlassBackdrop.current)?.layer
+    val activeBackdrop: PrismalBackdrop? =
+        (backdropOverride ?: LocalLiquidChromeBackdrop.current ?: LocalLiquidGlassBackdrop.current)?.layer
     val usePrismalPipeline = allowMotion && activeBackdrop != null && PrismalGlass.isSupported()
     val pipeline = PrismalGlass.pipeline
     val isLiquidTier = usePrismalPipeline && pipeline == PrismalGlassPipeline.Liquid

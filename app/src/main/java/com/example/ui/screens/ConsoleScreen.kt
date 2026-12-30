@@ -199,7 +199,7 @@ fun ConsoleScreen(
                 Icon(
                     imageVector = Icons.Rounded.DeleteSweep,
                     contentDescription = "Clear",
-                    tint = sem.warning,
+                    tint = sem.textSecondary,
                     modifier = Modifier.size(20.dp)
                 )
             }

@@ -89,6 +89,8 @@ import com.example.core.settings.ThemeMode
 import com.example.core.settings.VisualSkin
 import com.example.ui.components.LiquidGlassChromeBox
 import com.example.ui.components.LiquidSegmentedSwitch
+import com.example.ui.components.LiquidSlider
+import com.example.ui.components.LiquidSwitch
 import com.example.ui.components.MtkSectionHeader
 import com.example.ui.components.MtkStatusPill
 import com.example.ui.components.MtkSurfaceCard
@@ -415,13 +417,12 @@ fun SettingsScreen(
                                     color = sem.textSecondary
                                 )
                             }
-                            Switch(
+                            LiquidSwitch(
                                 checked = appearance.hapticsEnabled,
                                 onCheckedChange = {
                                     onHapticsEnabledChange(it)
                                     if (it) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 },
-                                colors = mtkSwitchColors(),
                                 modifier = Modifier.testTag("settings_haptics_switch")
                             )
                         }
@@ -455,7 +456,7 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }
-                        Slider(
+                        LiquidSlider(
                             value = appearance.logFontScaleSp,
                             onValueChange = { raw ->
                                 val snapped = kotlin.math.round(raw * 2f) / 2f
@@ -463,13 +464,6 @@ fun SettingsScreen(
                             },
                             valueRange = 10f..16f,
                             steps = 11,
-                            colors = SliderDefaults.colors(
-                                thumbColor = MaterialTheme.colorScheme.primary,
-                                activeTrackColor = MaterialTheme.colorScheme.primary,
-                                activeTickColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.7f),
-                                inactiveTrackColor = sem.surfaceSubtle,
-                                inactiveTickColor = sem.textMuted.copy(alpha = 0.5f)
-                            ),
                             modifier = Modifier.testTag("settings_log_font_slider")
                         )
                         Surface(

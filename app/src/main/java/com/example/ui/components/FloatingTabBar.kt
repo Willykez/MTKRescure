@@ -1,7 +1,6 @@
 package com.example.ui.components
 
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
@@ -20,7 +19,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,20 +30,18 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -66,8 +62,12 @@ import com.example.core.settings.VisualSkin
 import com.example.ui.theme.ContrastVerifier
 import com.example.ui.theme.LocalAppearanceTokens
 import com.example.ui.theme.LocalTelemetryColors
-import com.styropyr0.prismal.sources.rememberPrismalGlassLayer
+import com.styropyr0.prismal.components.LocalPrismalBottomTabHighlightedIndex
+import com.styropyr0.prismal.components.PrismalGlassBottomTab
+import com.styropyr0.prismal.components.PrismalGlassBottomTabs
+import com.styropyr0.prismal.specular.PrismalSpecular
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Dynamically measured bottom bar clearance (pill height + outer margins + safe breathing room)
@@ -85,12 +85,15 @@ data class FloatingTabItem(
 )
 
 /**
- * True optical floating pill navigation bar for the 3-tab unified shell (Device, Flash, Console).
- * - Uses [LiquidGlassChromeBox] so scrolling content optically refracts behind the pill (API 33+ AGSL,
- *   API 31–32 RenderEffect blur, API < 31 / Reduced clean translucent glass).
- * - `IOS_LIQUID_GLASS`: Clear magnifying lens droplet capsule with elastic spring stretch,
- *   caustic highlight sheen, and smooth touch-drag scrubbing across tabs.
- * - `ONE_UI_LIQUID`: Sculptural calm sliding pill with gentle spring settle and soft press scale.
+ * Floating Pill navigation bar for the 3-tab shell (`Device`, `Flash`, `Console`).
+ *
+ * - **`IOS_LIQUID_GLASS` + `MotionLevel.FULL`**: uses the authentic **`PrismalGlassBottomTabs`**
+ *   from `styropyr0/PrismalAGSL v1.0.9` with `PrismalSpringMotion`, live nested-glass magnifying
+ *   droplet refraction, RGB chromatic dispersion, shrinking backdrop inside the lens, and
+ *   `LocalPrismalBottomTabHighlightedIndex` so highlight tracks the droplet smoothly during drag.
+ * - **`ONE_UI_LIQUID` / `MotionLevel.REDUCED`**: renders a sculptural calm sliding pill inside
+ *   [LiquidGlassChromeBox], using `translationX` + `rememberUpdatedState` so dragging never
+ *   restarts `pointerInput` mid-gesture or stalls between tabs.
  */
 @Composable
 fun FloatingTabBar(
@@ -103,22 +106,11 @@ fun FloatingTabBar(
     if (items.isEmpty()) return
     val sem = LocalTelemetryColors.current
     val tokens = LocalAppearanceTokens.current
-    val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
     val allowMotion = tokens.state.motionLevel == MotionLevel.FULL
     val isIosGlass = tokens.state.visualSkin == VisualSkin.IOS_LIQUID_GLASS
     val safeIndex = selectedIndex.coerceIn(0, items.lastIndex)
-
-    var isDragging by remember { mutableStateOf(false) }
-    var dragFraction by remember { mutableFloatStateOf(safeIndex.toFloat()) }
-    var lastHapticIndex by remember { mutableIntStateOf(safeIndex) }
-    var pressedIndex by remember { mutableIntStateOf(-1) }
-
-    val pressSheen by animateFloatAsState(
-        targetValue = if (isDragging || pressedIndex >= 0) 1f else 0f,
-        animationSpec = if (allowMotion) spring(stiffness = Spring.StiffnessMediumLow) else snap(),
-        label = "tab_bar_press_sheen"
-    )
+    val backdropState = LocalLiquidChromeBackdrop.current ?: LocalLiquidGlassBackdrop.current
 
     Box(
         modifier = modifier
@@ -131,215 +123,328 @@ fun FloatingTabBar(
             },
         contentAlignment = Alignment.Center
     ) {
-        val capsuleShape = RoundedCornerShape(32.dp)
-        val barNestedLayer = rememberPrismalGlassLayer()
-        LiquidGlassChromeBox(
-            modifier = Modifier
-                .widthIn(max = 460.dp)
-                .fillMaxWidth(),
-            shape = capsuleShape,
-            cornerRadiusDp = 32.dp,
-            nestedGlassSource = if (isIosGlass && allowMotion) barNestedLayer else null,
-            refractionHeightDp = if (isIosGlass) 15.dp else 7.dp,
-            refractionAmountDp = if (isIosGlass) 22.dp else 5.dp,
-            chromaticAberration = if (isIosGlass) 0.50f else 0f,
-            blurRadiusDp = if (isIosGlass) 6.5.dp else 10.dp,
-            shadowElevation = if (sem.isDark) 12.dp else 14.dp,
-            pressHighlightAlpha = pressSheen
-        ) {
-            BoxWithConstraints(
+        if (isIosGlass && allowMotion && backdropState != null) {
+            val isLight = !sem.isDark
+            val barContainerColor = when {
+                tokens.isAmoled -> Color(0xFF070B12).copy(alpha = 0.56f)
+                isLight -> Color(0xFFF6F9FF).copy(alpha = 0.52f)
+                else -> Color(0xFF0D1728).copy(alpha = 0.44f)
+            }
+            val dropletTint = ContrastVerifier.ensureContrast(
+                preferredFg = MaterialTheme.colorScheme.primary,
+                background = if (isLight) Color(0xFFF4F7FD) else Color(0xFF142238),
+                minRatio = ContrastVerifier.MIN_NORMAL_TEXT_RATIO
+            )
+            val inactiveColor = if (isLight) Color(0xFF334155) else Color(0xFFD5E0F0)
+
+            PrismalGlassBottomTabs(
+                selectedTabIndex = { safeIndex },
+                onTabSelected = onSelectIndex,
+                backdrop = backdropState.layer,
+                tabsCount = items.size,
+                tintDropletContent = true,
+                dropletContentTint = dropletTint,
+                specular = {
+                    PrismalSpecular(
+                        width = 0.9.dp,
+                        blurRadius = 0.45.dp,
+                        alpha = if (isLight) 0.92f else 0.80f
+                    )
+                },
+                blurRadius = 4.dp,
+                refractionHeight = 16.dp,
+                refractionAmount = 28.dp,
+                dropletBlurRadius = 2.dp,
+                dropletChromaticAberration = 0.55f,
+                dropletRefractionHeight = 14.dp,
+                dropletRefractionAmount = 16.dp,
+                dropletContentScaleX = 0.90f,
+                dropletContentScaleY = 0.90f,
+                pressGlow = 0.72f,
+                renderWithLowOverhead = true,
+                hapticFeedback = tokens.state.hapticsEnabled,
+                isLightTheme = isLight,
+                containerColorOverride = barContainerColor,
                 modifier = Modifier
+                    .widthIn(max = 460.dp)
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 6.dp)
-                    .height(54.dp)
-                    .pointerInput(items.size, safeIndex, tokens.state.hapticsEnabled) {
-                        var widthPx = size.width.toFloat().coerceAtLeast(1f)
-                        detectHorizontalDragGestures(
-                            onDragStart = { offset ->
-                                widthPx = size.width.toFloat().coerceAtLeast(1f)
-                                isDragging = true
-                                val frac = ((offset.x / widthPx) * items.size - 0.5f)
-                                    .coerceIn(0f, (items.size - 1).toFloat())
-                                dragFraction = frac
-                                lastHapticIndex = safeIndex
-                            },
-                            onHorizontalDrag = { change, _ ->
-                                change.consume()
-                                widthPx = size.width.toFloat().coerceAtLeast(1f)
-                                val frac = ((change.position.x / widthPx) * items.size - 0.5f)
-                                    .coerceIn(0f, (items.size - 1).toFloat())
-                                dragFraction = frac
-                                val nearest = frac.toInt().let { base ->
-                                    if (frac - base >= 0.5f) (base + 1).coerceAtMost(items.lastIndex) else base.coerceAtLeast(0)
-                                }
-                                if (nearest != lastHapticIndex) {
-                                    lastHapticIndex = nearest
-                                    if (tokens.state.hapticsEnabled) {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    }
-                                    onSelectIndex(nearest)
-                                }
-                            },
-                            onDragEnd = {
-                                isDragging = false
-                                val nearest = dragFraction.toInt().let { base ->
-                                    if (dragFraction - base >= 0.5f) (base + 1).coerceAtMost(items.lastIndex) else base.coerceAtLeast(0)
-                                }
-                                if (nearest != safeIndex) {
-                                    onSelectIndex(nearest)
-                                }
-                            },
-                            onDragCancel = {
-                                isDragging = false
-                            }
+            ) {
+                items.forEachIndexed { idx, item ->
+                    val highlightedIndex = LocalPrismalBottomTabHighlightedIndex.current()
+                    val active = highlightedIndex == idx
+                    val fg = if (active) dropletTint else inactiveColor
+                    PrismalGlassBottomTab(
+                        onClick = { onSelectIndex(idx) },
+                        modifier = Modifier.testTag(item.testTag)
+                    ) {
+                        Icon(
+                            imageVector = if (active) item.activeIcon else item.inactiveIcon,
+                            contentDescription = item.label,
+                            tint = fg,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        Text(
+                            text = item.label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                lineHeight = 13.sp,
+                                letterSpacing = 0.sp
+                            ),
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = fg,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-            ) {
-                val slotWidth = maxWidth / items.size
-                val targetIndexFloat = if (isDragging) dragFraction else safeIndex.toFloat()
+                }
+            }
+        } else {
+            OneUiSlidingFloatingTabBar(
+                items = items,
+                selectedIndex = safeIndex,
+                onSelectIndex = onSelectIndex,
+                allowMotion = allowMotion,
+                hapticsEnabled = tokens.state.hapticsEnabled,
+                isIosReduced = isIosGlass
+            )
+        }
+    }
+}
 
-                val animatedOffset by animateDpAsState(
-                    targetValue = slotWidth * targetIndexFloat,
-                    animationSpec = when {
-                        isDragging || !allowMotion -> snap()
-                        isIosGlass -> spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessMediumLow
-                        )
-                        else -> spring(
-                            dampingRatio = 0.80f,
-                            stiffness = Spring.StiffnessMediumLow
-                        )
-                    },
-                    label = "floating_tab_pill_offset"
-                )
+@Composable
+private fun OneUiSlidingFloatingTabBar(
+    items: List<FloatingTabItem>,
+    selectedIndex: Int,
+    onSelectIndex: (Int) -> Unit,
+    allowMotion: Boolean,
+    hapticsEnabled: Boolean,
+    isIosReduced: Boolean
+) {
+    val sem = LocalTelemetryColors.current
+    val haptics = LocalHapticFeedback.current
+    val currentOnSelect by rememberUpdatedState(onSelectIndex)
+    val currentHaptics by rememberUpdatedState(hapticsEnabled)
+    val currentSelected by rememberUpdatedState(selectedIndex)
 
-                // Elastic mercury droplet bulge while moving or scrubbing (iOS Liquid Glass)
-                val travelDelta = abs((animatedOffset / slotWidth) - targetIndexFloat)
-                val dropletScaleX by animateFloatAsState(
-                    targetValue = if (!allowMotion) 1f else when {
-                        isDragging && isIosGlass -> 1.07f
-                        isIosGlass && travelDelta > 0.04f -> 1.08f
-                        isDragging -> 1.03f
-                        else -> 1f
-                    },
-                    animationSpec = if (allowMotion) {
-                        spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
-                    } else snap(),
-                    label = "droplet_scale_x"
-                )
-                val dropletScaleY by animateFloatAsState(
-                    targetValue = if (!allowMotion) 1f else when {
-                        isDragging && isIosGlass -> 1.05f
-                        isIosGlass && travelDelta > 0.04f -> 0.94f
-                        else -> 1f
-                    },
-                    animationSpec = if (allowMotion) {
-                        spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
-                    } else snap(),
-                    label = "droplet_scale_y"
-                )
+    var isDragging by remember { mutableStateOf(false) }
+    var dragIndexFloat by remember { mutableFloatStateOf(selectedIndex.toFloat()) }
+    var lastHapticIdx by remember { mutableIntStateOf(selectedIndex) }
+    var pressedIndex by remember { mutableIntStateOf(-1) }
 
-                val dropletShape = RoundedCornerShape(27.dp)
+    val targetIndex = if (isDragging) dragIndexFloat else selectedIndex.toFloat()
+    val animatedIndex by animateFloatAsState(
+        targetValue = targetIndex,
+        animationSpec = when {
+            isDragging || !allowMotion -> snap()
+            isIosReduced -> spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            )
+            else -> spring(
+                dampingRatio = 0.80f,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        },
+        label = "one_ui_tab_index"
+    )
 
-                // Sliding clear magnifying lens droplet / calm pill indicator (PrismalAGSL nested glass on iOS + API 33+)
-                LiquidPillIndicator(
-                    modifier = Modifier
-                        .offset(x = animatedOffset)
-                        .width(slotWidth)
-                        .fillMaxHeight()
-                        .padding(horizontal = 2.dp, vertical = 1.dp)
-                        .graphicsLayer {
-                            scaleX = dropletScaleX
-                            scaleY = dropletScaleY
+    val pressSheen by animateFloatAsState(
+        targetValue = if (isDragging || pressedIndex >= 0) 1f else 0f,
+        animationSpec = if (allowMotion) spring(stiffness = Spring.StiffnessMediumLow) else snap(),
+        label = "one_ui_tab_sheen"
+    )
+
+    val capsuleShape = RoundedCornerShape(32.dp)
+    val pillShape = RoundedCornerShape(27.dp)
+
+    val activeBg = if (isIosReduced) {
+        if (sem.isDark) MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+        else Color.White.copy(alpha = 0.88f)
+    } else {
+        MaterialTheme.colorScheme.primaryContainer
+    }
+    val activeTint = ContrastVerifier.ensureContrast(
+        preferredFg = MaterialTheme.colorScheme.primary,
+        background = if (isIosReduced) {
+            if (sem.isDark) Color(0xFF142238) else Color(0xFFF6F9FE)
+        } else {
+            MaterialTheme.colorScheme.primaryContainer
+        },
+        minRatio = ContrastVerifier.MIN_NORMAL_TEXT_RATIO
+    )
+    val inactiveTint = ContrastVerifier.ensureContrast(
+        preferredFg = sem.textSecondary,
+        background = if (sem.isDark) Color(0xFF121A2B) else Color(0xFFF5F7FC),
+        minRatio = ContrastVerifier.MIN_NORMAL_TEXT_RATIO
+    )
+    val pillBorder = if (isIosReduced) {
+        Brush.linearGradient(
+            if (sem.isDark) {
+                listOf(Color.White.copy(alpha = 0.36f), MaterialTheme.colorScheme.primary.copy(alpha = 0.28f))
+            } else {
+                listOf(Color.White, Color(0xFF94A3B8).copy(alpha = 0.34f))
+            }
+        )
+    } else {
+        Brush.linearGradient(
+            listOf(
+                MaterialTheme.colorScheme.primary.copy(alpha = if (sem.isDark) 0.30f else 0.22f),
+                MaterialTheme.colorScheme.primary.copy(alpha = if (sem.isDark) 0.14f else 0.10f)
+            )
+        )
+    }
+
+    LiquidGlassChromeBox(
+        modifier = Modifier
+            .widthIn(max = 460.dp)
+            .fillMaxWidth(),
+        shape = capsuleShape,
+        cornerRadiusDp = 32.dp,
+        refractionHeightDp = 7.dp,
+        refractionAmountDp = 5.dp,
+        chromaticAberration = 0f,
+        blurRadiusDp = 10.dp,
+        shadowElevation = if (sem.isDark) 10.dp else 12.dp,
+        pressHighlightAlpha = pressSheen
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 6.dp)
+                .height(54.dp)
+                // Keyed only on items.size so changing selectedIndex mid-drag NEVER cancels the gesture!
+                .pointerInput(items.size) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            val w = size.width.toFloat().coerceAtLeast(1f)
+                            val frac = ((offset.x / w) * items.size - 0.5f)
+                                .coerceIn(0f, (items.size - 1).toFloat())
+                            isDragging = true
+                            dragIndexFloat = frac
+                            lastHapticIdx = currentSelected
                         },
-                    shape = dropletShape,
-                    cornerRadiusDp = 27.dp,
-                    nestedBackdrop = if (isIosGlass && allowMotion) barNestedLayer else null,
-                    pressSheen = pressSheen
-                )
-
-                val activeTint = ContrastVerifier.ensureContrast(
-                    preferredFg = MaterialTheme.colorScheme.primary,
-                    background = if (isIosGlass) {
-                        if (sem.isDark) Color(0xFF192841) else Color(0xFFF3F7FD)
-                    } else {
-                        MaterialTheme.colorScheme.primaryContainer
-                    },
-                    minRatio = ContrastVerifier.MIN_NORMAL_TEXT_RATIO
-                )
-
-                // Foreground tab items (always 100% crisp)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .fillMaxHeight(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Start
-                ) {
-                    items.forEachIndexed { idx, item ->
-                        val active = idx == safeIndex
-                        val tint = if (active) activeTint else sem.textSecondary
-                        val interactionSource = remember { MutableInteractionSource() }
-                        val pressed by interactionSource.collectIsPressedAsState()
-                        androidx.compose.runtime.LaunchedEffect(pressed) {
-                            if (pressed) {
-                                pressedIndex = idx
-                            } else if (pressedIndex == idx) {
-                                pressedIndex = -1
-                            }
-                        }
-
-                        val itemScale by animateFloatAsState(
-                            targetValue = if (pressed && allowMotion) 0.94f else 1f,
-                            animationSpec = if (allowMotion) spring(stiffness = Spring.StiffnessMedium) else snap(),
-                            label = "tab_item_scale_$idx"
-                        )
-
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .graphicsLayer {
-                                    scaleX = itemScale
-                                    scaleY = itemScale
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            val w = size.width.toFloat().coerceAtLeast(1f)
+                            val frac = ((change.position.x / w) * items.size - 0.5f)
+                                .coerceIn(0f, (items.size - 1).toFloat())
+                            dragIndexFloat = frac
+                            val nearest = frac.roundToInt().coerceIn(0, items.lastIndex)
+                            if (nearest != lastHapticIdx) {
+                                lastHapticIdx = nearest
+                                if (currentHaptics) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 }
-                                .clip(dropletShape)
-                                .clickable(
-                                    interactionSource = interactionSource,
-                                    indication = ripple(bounded = true, color = MaterialTheme.colorScheme.primary),
-                                    onClick = {
-                                        if (idx != safeIndex && tokens.state.hapticsEnabled) {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        }
-                                        onSelectIndex(idx)
-                                    }
-                                )
-                                .padding(horizontal = 4.dp)
-                                .testTag(item.testTag),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = if (active) item.activeIcon else item.inactiveIcon,
-                                contentDescription = item.label,
-                                tint = tint,
-                                modifier = Modifier.size(21.dp)
-                            )
-                            Text(
-                                text = item.label,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 11.sp,
-                                    lineHeight = 13.sp,
-                                    letterSpacing = 0.sp
-                                ),
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                color = tint,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            }
+                        },
+                        onDragEnd = {
+                            val nearest = dragIndexFloat.roundToInt().coerceIn(0, items.lastIndex)
+                            isDragging = false
+                            currentOnSelect(nearest)
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                            dragIndexFloat = currentSelected.toFloat()
                         }
+                    )
+                }
+        ) {
+            val slotWidth = maxWidth / items.size
+            val slotWidthPx = constraints.maxWidth.toFloat() / items.size
+            val travelDelta = abs(animatedIndex - targetIndex)
+            val pillScaleX by animateFloatAsState(
+                targetValue = if (!allowMotion) 1f else if (isDragging || travelDelta > 0.05f) 1.04f else 1f,
+                animationSpec = if (allowMotion) spring(dampingRatio = Spring.DampingRatioMediumBouncy) else snap(),
+                label = "one_ui_pill_sx"
+            )
+            val pillScaleY by animateFloatAsState(
+                targetValue = if (!allowMotion) 1f else if (travelDelta > 0.05f) 0.96f else 1f,
+                animationSpec = if (allowMotion) spring(dampingRatio = Spring.DampingRatioMediumBouncy) else snap(),
+                label = "one_ui_pill_sy"
+            )
+
+            Box(
+                modifier = Modifier
+                    .width(slotWidth)
+                    .fillMaxHeight()
+                    .graphicsLayer {
+                        translationX = animatedIndex * slotWidthPx
+                        scaleX = pillScaleX
+                        scaleY = pillScaleY
+                    }
+                    .padding(horizontal = 2.dp, vertical = 1.dp)
+                    .clip(pillShape)
+                    .background(activeBg, pillShape)
+                    .border(0.75.dp, pillBorder, pillShape)
+            )
+
+            val highlighted = if (isDragging) dragIndexFloat.roundToInt().coerceIn(0, items.lastIndex) else selectedIndex
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Start
+            ) {
+                items.forEachIndexed { idx, item ->
+                    val active = idx == highlighted
+                    val tint = if (active) activeTint else inactiveTint
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val pressed by interactionSource.collectIsPressedAsState()
+                    LaunchedEffect(pressed) {
+                        if (pressed) pressedIndex = idx else if (pressedIndex == idx) pressedIndex = -1
+                    }
+                    val itemScale by animateFloatAsState(
+                        targetValue = if (pressed && allowMotion) 0.95f else 1f,
+                        animationSpec = if (allowMotion) spring(stiffness = Spring.StiffnessMedium) else snap(),
+                        label = "one_ui_item_scale_$idx"
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .graphicsLayer {
+                                scaleX = itemScale
+                                scaleY = itemScale
+                            }
+                            .clip(pillShape)
+                            .clickable(
+                                interactionSource = interactionSource,
+                                indication = ripple(bounded = true, color = MaterialTheme.colorScheme.primary),
+                                onClick = {
+                                    if (idx != selectedIndex && hapticsEnabled) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    onSelectIndex(idx)
+                                }
+                            )
+                            .padding(horizontal = 4.dp)
+                            .testTag(item.testTag),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = if (active) item.activeIcon else item.inactiveIcon,
+                            contentDescription = item.label,
+                            tint = tint,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        Text(
+                            text = item.label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                lineHeight = 13.sp,
+                                letterSpacing = 0.sp
+                            ),
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = tint,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }

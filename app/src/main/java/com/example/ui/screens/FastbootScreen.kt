@@ -76,6 +76,7 @@ import com.example.core.state.OpGate
 import com.example.core.storage.StorageManagerHelper
 import com.example.ui.components.FastbootGaugeCanvas
 import com.example.ui.components.LiquidGlassCard
+import com.example.ui.components.LiquidSwitch
 import com.example.ui.components.LocalBottomBarClearance
 import com.example.ui.components.OperationStatusBanner
 import com.example.ui.components.TelemetryKeyValue
@@ -380,10 +381,10 @@ fun FastbootScreen(
                             color = sem.textSecondary
                         )
                     }
-                    Switch(
+                    LiquidSwitch(
                         checked = state.dataSafeMode,
                         onCheckedChange = onDataSafeModeChange,
-                        colors = mtkSwitchColors(sem.ok),
+                        accentColor = sem.ok,
                         modifier = Modifier.testTag("data_safe_switch")
                     )
                 }

@@ -108,6 +108,7 @@ import com.example.ui.components.FloatingTabBar
 import com.example.ui.components.FloatingTabItem
 import com.example.ui.components.InAppFileBrowserSheet
 import com.example.ui.components.LocalBottomBarClearance
+import com.example.ui.components.LocalLiquidChromeBackdrop
 import com.example.ui.components.LocalLiquidGlassBackdrop
 import com.example.ui.components.ModeBadge
 import com.example.ui.components.PreFlashConfirmDialog
@@ -534,18 +535,28 @@ private fun MtkRescueApp(
         appearance = appearance,
         extraBottomPadding = bottomBarClearance
     ) {
-        val backdrop = rememberLiquidGlassBackdrop()
+        val wallpaperBackdrop = rememberLiquidGlassBackdrop()
+        val pageBackdrop = rememberLiquidGlassBackdrop()
         androidx.compose.runtime.CompositionLocalProvider(
             LocalBottomBarClearance provides bottomBarClearance,
-            LocalLiquidGlassBackdrop provides backdrop
+            LocalLiquidGlassBackdrop provides wallpaperBackdrop,
+            LocalLiquidChromeBackdrop provides pageBackdrop
         ) {
-            MtkThemeBackdrop {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    // Main scrollable content source recorded into live optical backdrop (never includes floating chrome!)
-                    Scaffold(
+            Box(modifier = Modifier.fillMaxSize()) {
+                // Full page recorded into pageBackdrop (aurora + scrolling Scaffold) for FloatingTabBar
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .liquidGlassBackdropSource(pageBackdrop)
+                ) {
+                    // Pure aurora recorded into wallpaperBackdrop (zero foreground UI -> zero recursion!)
+                    MtkThemeBackdrop(
                         modifier = Modifier
                             .fillMaxSize()
-                            .liquidGlassBackdropSource(backdrop),
+                            .liquidGlassBackdropSource(wallpaperBackdrop)
+                    ) {}
+                    Scaffold(
+                        modifier = Modifier.fillMaxSize(),
                         containerColor = Color.Transparent,
                         topBar = {
                             TopAppBar(
@@ -780,6 +791,7 @@ private fun MtkRescueApp(
                             }
                         }
                     }
+                }
 
                     // Always-on optical Floating Pill Navigation Bar (3 unified tabs: Device | Flash | Console)
                     val floatingItems = tabs.map { tab ->
@@ -805,7 +817,6 @@ private fun MtkRescueApp(
                         },
                         modifier = Modifier.align(Alignment.BottomCenter)
                     )
-                }
             }
         }
     }
