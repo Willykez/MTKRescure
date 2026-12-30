@@ -72,8 +72,8 @@ fun ProtocolMapsSettingsCard(
         ),
         ReferenceMapStatusItem(
             id = "sla_keys",
-            title = "sla_keys.json (App-Private)",
-            statusText = if (slaKeyringCount == 0) "0 keys (none bundled)" else "$slaKeyringCount imported key(s)",
+            title = "sla_keys.json",
+            statusText = if (slaKeyringCount == 0) "No keys imported" else "$slaKeyringCount key(s)",
             hasCustomData = slaKeyringCount > 0,
             onImport = onImportSlaKeyring,
             onClear = if (slaKeyringCount > 0) onClearSlaKeyring else null
@@ -90,24 +90,19 @@ fun ProtocolMapsSettingsCard(
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, sem.cardBorder)
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = "Protocol & Reference Maps (JSON)",
+                text = "Reference Maps",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 color = sem.textPrimary
-            )
-            Text(
-                text = "No vendor keys, unverified opcodes, or proprietary preloaders are bundled. Import verified JSON maps or index your own folder locally.",
-                style = MaterialTheme.typography.labelSmall,
-                color = sem.textSecondary
             )
 
             rows.forEach { item ->

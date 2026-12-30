@@ -87,12 +87,13 @@ import com.example.core.settings.HandshakeTimeoutOption
 import com.example.core.settings.MotionLevel
 import com.example.core.settings.ThemeMode
 import com.example.core.settings.VisualSkin
-import com.example.ui.components.LiquidGlassCard
+import com.example.ui.components.LiquidGlassChromeBox
 import com.example.ui.components.LiquidSegmentedSwitch
 import com.example.ui.components.MtkSectionHeader
 import com.example.ui.components.MtkStatusPill
 import com.example.ui.components.MtkSurfaceCard
-import com.example.ui.components.liquidGlassSurface
+import com.example.ui.components.liquidGlassBackdropSource
+import com.example.ui.components.rememberLiquidGlassBackdrop
 import com.example.ui.theme.ContrastVerifier
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LOCKED_CARD_CORNER_DP
@@ -857,76 +858,101 @@ private fun LiveThemePreviewCard(appearance: AppAppearanceState) {
     val isIosGlass = appearance.visualSkin == VisualSkin.IOS_LIQUID_GLASS
     val cardShape = RoundedCornerShape(LOCKED_CARD_CORNER_DP)
 
+    val previewBackdrop = rememberLiquidGlassBackdrop()
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(cardShape)
-            .background(if (sem.isDark) Color(0xFF070C16) else Color(0xFFE6EEF9))
     ) {
-        // Ambient accent orbs & mock underlying color bar so toggling skins visibly contrasts refraction vs squircle depth
-        Canvas(modifier = Modifier.matchParentSize()) {
-            val w = size.width
-            val h = size.height
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        accent.copy(alpha = if (isIosGlass) 0.56f else 0.24f),
-                        Color.Transparent
+        // Recorded backdrop subtree: ambient accent orbs + high-contrast color strip behind the glass card
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .liquidGlassBackdropSource(previewBackdrop)
+                .background(if (sem.isDark) Color(0xFF070C16) else Color(0xFFE6EEF9))
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            accent.copy(alpha = if (isIosGlass) 0.78f else 0.34f),
+                            Color.Transparent
+                        ),
+                        center = Offset(w * 0.14f, h * 0.24f),
+                        radius = w * 0.38f
                     ),
-                    center = Offset(w * 0.16f, h * 0.24f),
-                    radius = w * 0.36f
-                ),
-                radius = w * 0.36f,
-                center = Offset(w * 0.16f, h * 0.24f)
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        sem.okTeal.copy(alpha = if (isIosGlass) 0.44f else 0.18f),
-                        Color.Transparent
+                    radius = w * 0.38f,
+                    center = Offset(w * 0.14f, h * 0.24f)
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            sem.okTeal.copy(alpha = if (isIosGlass) 0.68f else 0.28f),
+                            Color.Transparent
+                        ),
+                        center = Offset(w * 0.88f, h * 0.78f),
+                        radius = w * 0.34f
                     ),
-                    center = Offset(w * 0.86f, h * 0.78f),
-                    radius = w * 0.34f
-                ),
-                radius = w * 0.34f,
-                center = Offset(w * 0.86f, h * 0.78f)
-            )
-            drawRoundRect(
-                brush = Brush.horizontalGradient(
-                    listOf(
-                        accent.copy(alpha = if (isIosGlass) 0.42f else 0.18f),
-                        sem.brom.copy(alpha = if (isIosGlass) 0.36f else 0.14f),
-                        sem.okTeal.copy(alpha = if (isIosGlass) 0.38f else 0.14f)
-                    )
-                ),
-                topLeft = Offset(w * 0.08f, h * 0.44f),
-                size = Size(w * 0.84f, 16.dp.toPx()),
-                cornerRadius = CornerRadius(8.dp.toPx())
-            )
+                    radius = w * 0.34f,
+                    center = Offset(w * 0.88f, h * 0.78f)
+                )
+                // High-contrast mock diagonal strip so PrismalAGSL edge lensing/refraction is unmistakably visible
+                drawRoundRect(
+                    brush = Brush.horizontalGradient(
+                        listOf(
+                            accent.copy(alpha = if (isIosGlass) 0.78f else 0.28f),
+                            sem.brom.copy(alpha = if (isIosGlass) 0.68f else 0.22f),
+                            sem.okTeal.copy(alpha = if (isIosGlass) 0.72f else 0.24f)
+                        )
+                    ),
+                    topLeft = Offset(w * 0.05f, h * 0.42f),
+                    size = Size(w * 0.90f, 18.dp.toPx()),
+                    cornerRadius = CornerRadius(9.dp.toPx())
+                )
+                drawRoundRect(
+                    color = if (sem.isDark) Color.White.copy(alpha = if (isIosGlass) 0.18f else 0.06f)
+                    else Color(0xFF0F172A).copy(alpha = if (isIosGlass) 0.16f else 0.05f),
+                    topLeft = Offset(w * 0.05f, h * 0.12f),
+                    size = Size(w * 0.90f, 4.dp.toPx()),
+                    cornerRadius = CornerRadius(2.dp.toPx())
+                )
+            }
         }
 
-        Column(
+        LiquidGlassChromeBox(
             modifier = Modifier
                 .fillMaxWidth()
-                .liquidGlassSurface(
-                    shape = cardShape,
-                    borderColor = if (isIosGlass) Color.White.copy(alpha = if (sem.isDark) 0.42f else 0.90f)
-                    else accent.copy(alpha = 0.32f),
-                    preferredGlassAlpha = if (isIosGlass) {
-                        if (sem.isDark) 0.48f else 0.62f
-                    } else {
-                        if (sem.isDark) 0.86f else 0.92f
-                    }
-                )
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(10.dp),
+            shape = RoundedCornerShape(18.dp),
+            cornerRadiusDp = 18.dp,
+            backdropOverride = previewBackdrop,
+            refractionHeightDp = if (isIosGlass) 15.dp else 7.dp,
+            refractionAmountDp = if (isIosGlass) 24.dp else 4.dp,
+            chromaticAberration = if (isIosGlass) 0.58f else 0f,
+            blurRadiusDp = if (isIosGlass) 4.dp else 9.dp,
+            shadowElevation = if (isIosGlass) 6.dp else 2.dp,
+            tintAlphaOverride = if (isIosGlass) {
+                if (sem.isDark) 0.28f else 0.34f
+            } else {
+                if (sem.isDark) 0.78f else 0.84f
+            }
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -937,9 +963,11 @@ private fun LiveThemePreviewCard(appearance: AppAppearanceState) {
                         modifier = Modifier.size(15.dp)
                     )
                     Text(
-                        text = "PREVIEW · ${appearance.visualSkin.label.uppercase()}",
+                        text = if (isIosGlass) "PREVIEW · iOS LIQUID GLASS" else "PREVIEW · ONE UI 9.5 LIQUID",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = sem.textPrimary
+                        color = sem.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 MtkStatusPill(
@@ -994,6 +1022,7 @@ private fun LiveThemePreviewCard(appearance: AppAppearanceState) {
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                 )
+            }
             }
         }
     }

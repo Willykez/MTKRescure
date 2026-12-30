@@ -66,6 +66,7 @@ import com.example.core.settings.VisualSkin
 import com.example.ui.theme.ContrastVerifier
 import com.example.ui.theme.LocalAppearanceTokens
 import com.example.ui.theme.LocalTelemetryColors
+import com.styropyr0.prismal.sources.rememberPrismalGlassLayer
 import kotlin.math.abs
 
 /**
@@ -131,15 +132,18 @@ fun FloatingTabBar(
         contentAlignment = Alignment.Center
     ) {
         val capsuleShape = RoundedCornerShape(32.dp)
+        val barNestedLayer = rememberPrismalGlassLayer()
         LiquidGlassChromeBox(
             modifier = Modifier
                 .widthIn(max = 460.dp)
                 .fillMaxWidth(),
             shape = capsuleShape,
             cornerRadiusDp = 32.dp,
-            refractionStrengthDp = if (isIosGlass) 8.5.dp else 0.dp,
-            chromaticAmountDp = if (isIosGlass) 1.8.dp else 0.dp,
-            blurRadiusDp = if (isIosGlass) 7.dp else 10.dp,
+            nestedGlassSource = if (isIosGlass && allowMotion) barNestedLayer else null,
+            refractionHeightDp = if (isIosGlass) 15.dp else 7.dp,
+            refractionAmountDp = if (isIosGlass) 22.dp else 5.dp,
+            chromaticAberration = if (isIosGlass) 0.50f else 0f,
+            blurRadiusDp = if (isIosGlass) 6.5.dp else 10.dp,
             shadowElevation = if (sem.isDark) 12.dp else 14.dp,
             pressHighlightAlpha = pressSheen
         ) {
@@ -237,43 +241,9 @@ fun FloatingTabBar(
                 )
 
                 val dropletShape = RoundedCornerShape(27.dp)
-                val activeFill = if (isIosGlass) {
-                    if (sem.isDark) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
-                    } else {
-                        Color.White.copy(alpha = 0.78f)
-                    }
-                } else {
-                    MaterialTheme.colorScheme.primaryContainer
-                }
 
-                val dropletBorder = if (isIosGlass) {
-                    Brush.linearGradient(
-                        colors = if (sem.isDark) {
-                            listOf(
-                                Color.White.copy(alpha = 0.42f + pressSheen * 0.2f),
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.36f),
-                                Color(0xFF93C5FD).copy(alpha = 0.28f)
-                            )
-                        } else {
-                            listOf(
-                                Color.White.copy(alpha = 0.98f),
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
-                                Color(0xFF94A3B8).copy(alpha = 0.34f)
-                            )
-                        }
-                    )
-                } else {
-                    Brush.linearGradient(
-                        colors = listOf(
-                            MaterialTheme.colorScheme.primary.copy(alpha = if (sem.isDark) 0.28f else 0.16f),
-                            MaterialTheme.colorScheme.primary.copy(alpha = if (sem.isDark) 0.14f else 0.08f)
-                        )
-                    )
-                }
-
-                // Sliding clear lens droplet / pill indicator
-                Box(
+                // Sliding clear magnifying lens droplet / calm pill indicator (PrismalAGSL nested glass on iOS + API 33+)
+                LiquidPillIndicator(
                     modifier = Modifier
                         .offset(x = animatedOffset)
                         .width(slotWidth)
@@ -282,29 +252,11 @@ fun FloatingTabBar(
                         .graphicsLayer {
                             scaleX = dropletScaleX
                             scaleY = dropletScaleY
-                        }
-                        .clip(dropletShape)
-                        .background(activeFill, dropletShape)
-                        .drawBehind {
-                            if (isIosGlass) {
-                                // Subtle curved lens top sheen
-                                val sheenH = size.height * 0.46f
-                                drawRoundRect(
-                                    brush = Brush.verticalGradient(
-                                        colors = listOf(
-                                            Color.White.copy(alpha = if (sem.isDark) 0.18f + pressSheen * 0.12f else 0.65f),
-                                            Color.Transparent
-                                        ),
-                                        startY = 0f,
-                                        endY = sheenH
-                                    ),
-                                    topLeft = Offset.Zero,
-                                    size = Size(size.width, sheenH),
-                                    cornerRadius = CornerRadius(size.height / 2f, size.height / 2f)
-                                )
-                            }
-                        }
-                        .border(if (isIosGlass) 0.85.dp else 0.6.dp, dropletBorder, dropletShape)
+                        },
+                    shape = dropletShape,
+                    cornerRadiusDp = 27.dp,
+                    nestedBackdrop = if (isIosGlass && allowMotion) barNestedLayer else null,
+                    pressSheen = pressSheen
                 )
 
                 val activeTint = ContrastVerifier.ensureContrast(
