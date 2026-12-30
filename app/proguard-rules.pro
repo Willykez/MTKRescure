@@ -61,8 +61,9 @@
     @androidx.annotation.Keep *;
 }
 
-# Keep BroadcastReceiver subclasses (including anonymous USB receivers) for Android framework callbacks.
+# Keep BroadcastReceiver and Service subclasses referenced by framework/Manifest.
 -keep class * extends android.content.BroadcastReceiver { *; }
+-keep public class * extends android.app.Service { *; }
 
 # Keep JSON / firmware metadata data models against aggressive field/constructor shrinking.
 -keep class com.example.core.mtk.XFlashCommandMap { *; }
@@ -85,3 +86,4 @@
 -dontwarn org.codehaus.mojo.animal_sniffer.**
 -dontwarn javax.annotation.**
 -dontwarn java.lang.invoke.**
+-dontwarn org.slf4j.**

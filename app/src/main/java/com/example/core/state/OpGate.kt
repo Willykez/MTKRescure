@@ -27,7 +27,11 @@ enum class OpAction {
     ADB_SHELL,
     ADB_FILES,
     ADB_SIDELOAD,
-    ADB_REBOOT
+    ADB_REBOOT,
+    DA_QUERY_INFO,
+    DA_READ_PARTITION,
+    DA_WRITE_PARTITION,
+    DA_ERASE_PARTITION
 }
 
 sealed interface GateResult {
@@ -245,6 +249,37 @@ object OpGate {
             OpAction.ADB_REBOOT -> when {
                 !deviceMode.isAdbFamily -> GateResult.Blocked(
                     reasonShort = "Connect in ADB mode first"
+                )
+                else -> GateResult.Allowed
+            }
+
+            OpAction.DA_QUERY_INFO -> when {
+                !deviceMode.isMtkMode -> GateResult.Blocked(
+                    reasonShort = "Connect in MTK BROM or Preloader mode"
+                )
+                else -> GateResult.Allowed
+            }
+
+            OpAction.DA_READ_PARTITION -> when {
+                !deviceMode.isMtkMode -> GateResult.Blocked(
+                    reasonShort = "Connect in MTK BROM or Preloader mode"
+                )
+                !hasRequiredFile -> GateResult.Blocked(
+                    reasonShort = "Enter a partition name to read back"
+                )
+                else -> GateResult.Allowed
+            }
+
+            OpAction.DA_WRITE_PARTITION, OpAction.DA_ERASE_PARTITION -> when {
+                !deviceMode.isMtkMode -> GateResult.Blocked(
+                    reasonShort = "Connect in MTK BROM or Preloader mode"
+                )
+                dataSafeMode && targetIsProtected -> GateResult.Blocked(
+                    reasonShort = "Blocked by Data-Safe Guard (protected partition)",
+                    actionHint = "Requires explicit confirmation for hard-locked partitions."
+                )
+                !hasRequiredFile -> GateResult.Blocked(
+                    reasonShort = "Select a valid target partition and image file"
                 )
                 else -> GateResult.Allowed
             }

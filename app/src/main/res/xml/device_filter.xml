@@ -1,9 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- MediaTek Preloader: 0x0E8D : 0x2000 -->
+    <!-- MediaTek Preloader (0x0E8D:0x2000) -->
     <usb-device vendor-id="3725" product-id="8192" />
-    <!-- MediaTek BROM: 0x0E8D : 0x0003 -->
+    <!-- MediaTek BROM (0x0E8D:0x0003) -->
     <usb-device vendor-id="3725" product-id="3" />
-    <!-- Android Fastboot / fastbootd: interface class 0xFF (255), subclass 0x42 (66), protocol 0x03 (3) -->
+    <!-- Qualcomm EDL 9008 (0x05C6:0x9008) -->
+    <usb-device vendor-id="1478" product-id="36872" />
+    <!-- Universal Android Fastboot / fastbootd (0xFF / 0x42 / 0x03) -->
     <usb-device class="255" subclass="66" protocol="3" />
+    <!-- Universal Android ADB / Recovery / Sideload (0xFF / 0x42 / 0x01) -->
+    <usb-device class="255" subclass="66" protocol="1" />
 </resources>

@@ -7,7 +7,8 @@ enum class CommandModeReq(val label: String) {
     ANY("Local / Any"),
     FASTBOOT("Fastboot / fastbootd"),
     FASTBOOTD("fastbootd (userspace)"),
-    ADB("ADB / Recovery / Sideload")
+    ADB("ADB / Recovery / Sideload"),
+    MTK_DA("MTK DA (V5 / V6)")
 }
 
 /**
@@ -289,6 +290,41 @@ object ConsoleCommands {
             shortHelp = "Reboot target via ADB",
             requiresMode = CommandModeReq.ADB,
             autocompleteHints = listOf("adb reboot bootloader", "adb reboot recovery", "adb reboot fastboot", "adb reboot sideload")
+        ),
+        ConsoleCommandSpec(
+            name = "da info",
+            syntax = "da info",
+            shortHelp = "Query active DA protocol, capabilities & storage info",
+            requiresMode = CommandModeReq.MTK_DA,
+            autocompleteHints = listOf("da info")
+        ),
+        ConsoleCommandSpec(
+            name = "da schema",
+            syntax = "da schema",
+            shortHelp = "Show V5 XFlash / V6 XML configured vs unset command slots",
+            requiresMode = CommandModeReq.ANY,
+            autocompleteHints = listOf("da schema")
+        ),
+        ConsoleCommandSpec(
+            name = "da read",
+            syntax = "da read <partition> [bytes]",
+            shortHelp = "Read partition back via active DA session to Downloads/MtkRescue/pulled",
+            requiresMode = CommandModeReq.MTK_DA,
+            autocompleteHints = listOf("da read boot", "da read vbmeta")
+        ),
+        ConsoleCommandSpec(
+            name = "da write",
+            syntax = "da write <partition> <file.img>",
+            shortHelp = "Write partition image via active DA session (Data-Safe Guard enforced)",
+            requiresMode = CommandModeReq.MTK_DA,
+            autocompleteHints = listOf("da write ")
+        ),
+        ConsoleCommandSpec(
+            name = "auth status",
+            syntax = "auth status",
+            shortHelp = "Show TARGET_CONFIG SBC/SLA/DAA flags & loaded credential summary",
+            requiresMode = CommandModeReq.ANY,
+            autocompleteHints = listOf("auth status")
         )
     )
 
@@ -356,6 +392,11 @@ object ConsoleCommands {
         sb.appendLine("LOCAL FILE & UTILITY COMMANDS")
         ALL.filter { it.requiresMode == CommandModeReq.ANY }.forEach { spec ->
             sb.appendLine("  ${spec.syntax.padEnd(20)} ${spec.shortHelp}")
+        }
+        sb.appendLine()
+        sb.appendLine("MTK DA & AUTHORIZATION COMMANDS")
+        ALL.filter { it.requiresMode == CommandModeReq.MTK_DA || it.name == "da schema" || it.name == "auth status" }.forEach { spec ->
+            sb.appendLine("  ${spec.syntax.padEnd(28)} ${spec.shortHelp}")
         }
         sb.appendLine()
         sb.append("Tip: Leading 'fastboot' is optional. History persists across restarts (50 cmds).")

@@ -40,17 +40,30 @@ import com.example.core.model.formatByteSize
 import com.example.core.model.parseFlexibleLong
 import com.example.core.model.toHex16
 import com.example.core.model.toHex32
+import com.example.core.mtk.AuthFileInspection
+import com.example.core.mtk.AuthHistoryEntry
+import com.example.core.mtk.AuthManager
 import com.example.core.mtk.ChipProfileRegistry
+import com.example.core.mtk.DaDeviceStorageInfo
 import com.example.core.mtk.DaInspectionResult
 import com.example.core.mtk.DaInspector
+import com.example.core.mtk.DaProtocolType
+import com.example.core.mtk.DaSafetyGuard
+import com.example.core.mtk.ManualHexSlaSigner
+import com.example.core.mtk.MtkDaSession
 import com.example.core.mtk.MtkDeviceTelemetry
 import com.example.core.mtk.MtkProtocol
 import com.example.core.mtk.MtkResult
 import com.example.core.mtk.SafetyTier
 import com.example.core.mtk.ScatterParser
+import com.example.core.mtk.SlaChallengeContext
 import com.example.core.mtk.TargetConfig
 import com.example.core.mtk.XFlashCommandMap
 import com.example.core.mtk.XFlashProtocol
+import com.example.core.mtk.XFlashV5Engine
+import com.example.core.mtk.XmlV6Engine
+import com.example.core.mtk.XmlV6Schema
+import kotlinx.coroutines.CompletableDeferred
 import com.example.core.settings.AccentPreset
 import com.example.core.settings.AppAppearanceState
 import com.example.core.settings.AppPreferences
@@ -221,6 +234,19 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
     val usbTransport = UsbTransport(app.applicationContext, logger)
     private val mtkProtocol = MtkProtocol(usbTransport, logger)
     private val xflashProtocol = XFlashProtocol(usbTransport, logger)
+    private val authManager = AuthManager(prefs)
+    private val xflashV5Engine = XFlashV5Engine(
+        usb = usbTransport,
+        mtk = mtkProtocol,
+        xflash = xflashProtocol,
+        logger = logger,
+        commandMapProvider = { _xflashMap.value }
+    )
+    private val xmlV6Engine = XmlV6Engine(
+        usb = usbTransport,
+        logger = logger,
+        schemaProvider = { _xmlV6Schema.value }
+    )
     private val fastbootEngine = FastbootEngine(usbTransport, logger)
 
     val usbSnapshot: StateFlow<UsbDeviceSnapshot> = usbTransport.snapshot
@@ -289,6 +315,39 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _xflashMap = MutableStateFlow(loadSavedXFlashMap())
     val xflashMap: StateFlow<XFlashCommandMap> = _xflashMap.asStateFlow()
+
+    private val _xmlV6Schema = MutableStateFlow(loadSavedXmlV6Schema())
+    val xmlV6Schema: StateFlow<XmlV6Schema> = _xmlV6Schema.asStateFlow()
+
+    private val _activeDaProtocol = MutableStateFlow(DaProtocolType.V5_XFLASH)
+    val activeDaProtocol: StateFlow<DaProtocolType> = _activeDaProtocol.asStateFlow()
+
+    private val _daStorageInfo = MutableStateFlow<DaDeviceStorageInfo?>(null)
+    val daStorageInfo: StateFlow<DaDeviceStorageInfo?> = _daStorageInfo.asStateFlow()
+
+    private val _authInspection = MutableStateFlow<AuthFileInspection?>(null)
+    val authInspection: StateFlow<AuthFileInspection?> = _authInspection.asStateFlow()
+
+    private val _certInspection = MutableStateFlow<AuthFileInspection?>(null)
+    val certInspection: StateFlow<AuthFileInspection?> = _certInspection.asStateFlow()
+
+    private val _authHistory = MutableStateFlow(authManager.loadHistory())
+    val authHistory: StateFlow<List<AuthHistoryEntry>> = _authHistory.asStateFlow()
+
+    private val _slaChallengePrompt = MutableStateFlow<SlaChallengeContext?>(null)
+    val slaChallengePrompt: StateFlow<SlaChallengeContext?> = _slaChallengePrompt.asStateFlow()
+
+    private val _slaChallengeError = MutableStateFlow<String?>(null)
+    val slaChallengeError: StateFlow<String?> = _slaChallengeError.asStateFlow()
+
+    @Volatile
+    private var pendingSlaDeferred: CompletableDeferred<ByteArray?>? = null
+
+    private val activeDaSession: MtkDaSession
+        get() = when (_activeDaProtocol.value) {
+            DaProtocolType.V5_XFLASH -> xflashV5Engine
+            DaProtocolType.V6_XML -> xmlV6Engine
+        }
 
     private val _fastbootState = MutableStateFlow(FastbootUiState())
     val fastbootState: StateFlow<FastbootUiState> = _fastbootState.asStateFlow()
@@ -896,6 +955,9 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
             logger.warn("CRASH", "Unread crash report found: ${_unreadCrashReport.value?.fileName}")
         }
         ChipProfileRegistry.init(app.applicationContext)
+        com.example.core.state.JobForegroundRegistry.install(
+            com.example.core.jobs.TransferForegroundService.createHooks(app.applicationContext)
+        )
         _chipProfilesCustomCount.value = ChipProfileRegistry.customCount()
         logger.info(
             "CORE",
@@ -1512,7 +1574,13 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
             result.fold(
                 onSuccess = { info ->
                     _daInspection.value = info
-                    val firstValid = info.entries.firstOrNull { it.valid } ?: info.entries.firstOrNull()
+                    info.recommendedProtocol?.let { proto ->
+                        _activeDaProtocol.value = proto
+                        logger.info("DA", "Auto-selected protocol engine: ${proto.label}")
+                    }
+                    val firstValid = info.findEntryForHwCode(_mtkTelemetry.value.hwCode)
+                        ?: info.entries.firstOrNull { it.valid }
+                        ?: info.entries.firstOrNull()
                     if (firstValid != null && firstValid.valid) {
                         _daParams.update {
                             it.copy(
@@ -1521,6 +1589,17 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
                                 loadAddressHex = firstValid.loadAddress.toHex32(),
                                 lengthText = firstValid.regionLength.toString(),
                                 sigLenText = "0x%X".format(firstValid.sigLength)
+                            )
+                        }
+                    } else if (info.v6Regions.isNotEmpty()) {
+                        val da1 = info.v6Regions.first()
+                        _daParams.update {
+                            it.copy(
+                                selectedEntryIndex = null,
+                                offsetHex = da1.offset.toHex32(),
+                                loadAddressHex = da1.loadAddress.toHex32(),
+                                lengthText = da1.length.toString(),
+                                sigLenText = "0x%X".format(da1.sigLength)
                             )
                         }
                     } else {
@@ -1533,7 +1612,7 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     logger.info(
                         "DA",
-                        "Detected ${info.format.label} | ver=${info.headerVersion} entries=${info.entryCount}"
+                        "Detected ${info.format.label} | ver=${info.headerVersion} entries=${info.entryCount} v6Regions=${info.v6Regions.size}"
                     )
                     info.warning?.let { logger.warn("DA", it) }
                 },
@@ -1570,6 +1649,18 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
         val picked = queryFileMeta(uri) ?: return
         _authFile.value = picked
         logger.info("AUTH", "Loaded external .auth: ${picked.name} (${formatByteSize(picked.size)})")
+        vmScope.launch(Dispatchers.IO) {
+            val bytes = DaInspector.readAllLimited(getApplication<Application>().contentResolver, picked.uri)
+            bytes.fold(
+                onSuccess = { raw ->
+                    authManager.inspectCredential(picked.name, raw).onSuccess {
+                        _authInspection.value = it
+                        logger.info("AUTH", "${picked.name} SHA-256: ${it.sha256Hex.take(16)}…")
+                    }
+                },
+                onFailure = { logger.warn("AUTH", "Unable to inspect ${picked.name}: ${it.message}") }
+            )
+        }
         if (_authPrompt.value.visible) {
             _authPrompt.value = AuthPromptState(visible = false)
             requestDaAction(DaActionType.SEND_AUTH)
@@ -1580,6 +1671,18 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
         val picked = queryFileMeta(uri) ?: return
         _certFile.value = picked
         logger.info("CERT", "Loaded external cert: ${picked.name} (${formatByteSize(picked.size)})")
+        vmScope.launch(Dispatchers.IO) {
+            val bytes = DaInspector.readAllLimited(getApplication<Application>().contentResolver, picked.uri)
+            bytes.fold(
+                onSuccess = { raw ->
+                    authManager.inspectCredential(picked.name, raw).onSuccess {
+                        _certInspection.value = it
+                        logger.info("CERT", "${picked.name} SHA-256: ${it.sha256Hex.take(16)}…")
+                    }
+                },
+                onFailure = { logger.warn("CERT", "Unable to inspect ${picked.name}: ${it.message}") }
+            )
+        }
     }
 
     fun onBromPayloadPicked(uri: Uri) {
@@ -1596,16 +1699,19 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearDaFile() {
         _daInspection.value = null
+        _daStorageInfo.value = null
         logger.info("DA", "Cleared selected DA file.")
     }
 
     fun clearAuthFile() {
         _authFile.value = null
+        _authInspection.value = null
         logger.info("AUTH", "Cleared selected AUTH file.")
     }
 
     fun clearCertFile() {
         _certFile.value = null
+        _certInspection.value = null
         logger.info("CERT", "Cleared selected CERT file.")
     }
 
@@ -1815,14 +1921,21 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 return@launchUsbJob
             }
+            val sha = authManager.sha256Hex(bytes)
             if (!ensureConnected(token, "SEND_AUTH")) return@launchUsbJob
             when (val res = mtkProtocol.sendAuth(bytes, token)) {
-                is MtkResult.Ok -> recordSuccess(
-                    stage = "SEND_AUTH",
-                    title = "SEND_AUTH Accepted",
-                    message = "SEND_AUTH accepted."
-                )
-                is MtkResult.Err -> handleMtkError(res.error)
+                is MtkResult.Ok -> {
+                    _authHistory.value = authManager.recordAttempt("SEND_AUTH", auth.name, sha, 0L, true)
+                    recordSuccess(
+                        stage = "SEND_AUTH",
+                        title = "SEND_AUTH Accepted",
+                        message = "SEND_AUTH accepted."
+                    )
+                }
+                is MtkResult.Err -> {
+                    _authHistory.value = authManager.recordAttempt("SEND_AUTH", auth.name, sha, null, false, res.error.code)
+                    handleMtkError(res.error)
+                }
             }
         }
     }
@@ -1850,14 +1963,21 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 return@launchUsbJob
             }
+            val sha = authManager.sha256Hex(bytes)
             if (!ensureConnected(token, "SEND_CERT")) return@launchUsbJob
             when (val res = mtkProtocol.sendCert(bytes, token)) {
-                is MtkResult.Ok -> recordSuccess(
-                    stage = "SEND_CERT",
-                    title = "SEND_CERT Accepted",
-                    message = "SEND_CERT accepted."
-                )
-                is MtkResult.Err -> handleMtkError(res.error)
+                is MtkResult.Ok -> {
+                    _authHistory.value = authManager.recordAttempt("SEND_CERT", cert.name, sha, 0L, true)
+                    recordSuccess(
+                        stage = "SEND_CERT",
+                        title = "SEND_CERT Accepted",
+                        message = "SEND_CERT accepted."
+                    )
+                }
+                is MtkResult.Err -> {
+                    _authHistory.value = authManager.recordAttempt("SEND_CERT", cert.name, sha, null, false, res.error.code)
+                    handleMtkError(res.error)
+                }
             }
         }
     }
@@ -1957,6 +2077,135 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
     private fun loadSavedXFlashMap(): XFlashCommandMap {
         val saved = prefs.getString("xflash_map_json", null) ?: return XFlashCommandMap()
         return XFlashCommandMap.fromJson(saved).getOrDefault(XFlashCommandMap())
+    }
+
+    fun importXmlV6Schema(json: String): Result<XmlV6Schema> {
+        val parsed = XmlV6Schema.fromJson(json)
+        parsed.fold(
+            onSuccess = { schema ->
+                _xmlV6Schema.value = schema
+                prefs.edit().putString("xml_v6_schema_json", schema.toJson()).apply()
+                logger.info("XML_V6", "Imported XML V6 schema (${schema.configuredCount().first}/${schema.configuredCount().second} configured).")
+            },
+            onFailure = { e ->
+                logger.error("XML_V6", "Failed to parse XML V6 schema JSON: ${e.message}")
+            }
+        )
+        return parsed
+    }
+
+    fun exportXmlV6Schema(): String = _xmlV6Schema.value.toJson()
+
+    fun resetXmlV6Schema() {
+        val defaults = XmlV6Schema()
+        _xmlV6Schema.value = defaults
+        prefs.edit().remove("xml_v6_schema_json").apply()
+        logger.info("XML_V6", "Reset XML V6 schema to safe empty template (all commands UNSET).")
+    }
+
+    private fun loadSavedXmlV6Schema(): XmlV6Schema {
+        val saved = prefs.getString("xml_v6_schema_json", null) ?: return XmlV6Schema()
+        return XmlV6Schema.fromJson(saved).getOrDefault(XmlV6Schema())
+    }
+
+    fun clearAuthHistory() {
+        authManager.clearHistory()
+        _authHistory.value = emptyList()
+        logger.info("AUTH", "Cleared authorization diagnostics history.")
+    }
+
+    fun queryActiveDaInfo() {
+        val session = activeDaSession
+        launchUsbJob(stage = "DA_INFO", label = "Query DA Info (${session.protocolType.label})") { token ->
+            if (!ensureConnected(token, "DA_INFO")) return@launchUsbJob
+            when (val res = session.queryDeviceInfo(token)) {
+                is MtkResult.Ok -> {
+                    _daStorageInfo.value = res.value
+                    recordSuccess(
+                        stage = "DA_INFO",
+                        title = "${session.protocolType.label} Info Read",
+                        message = res.value.rawSummary.ifBlank { res.value.storageType }
+                    )
+                }
+                is MtkResult.Err -> handleMtkError(res.error)
+            }
+        }
+    }
+
+    fun sendOptionalEmiViaDa() {
+        val preloader = _preloaderFile.value
+        if (preloader == null) {
+            handleMtkError(
+                MtkError.MissingDaFile(
+                    reason = "Select an optional Preloader/EMI binary first.",
+                    atStage = "DA_EMI"
+                )
+            )
+            return
+        }
+        val session = activeDaSession
+        launchUsbJob(stage = "DA_EMI", label = "Init EMI (${preloader.name})") { token ->
+            val bytes = withContext(Dispatchers.IO) {
+                DaInspector.readAllLimited(getApplication<Application>().contentResolver, preloader.uri)
+            }.getOrElse { e ->
+                handleMtkError(MtkError.MissingDaFile(reason = e.message ?: "Failed reading EMI file.", atStage = "DA_EMI"))
+                return@launchUsbJob
+            }
+            if (!ensureConnected(token, "DA_EMI")) return@launchUsbJob
+            when (val res = session.sendEmi(bytes, token)) {
+                is MtkResult.Ok -> recordSuccess("DA_EMI", "EMI Initialized", "EMI sent via ${session.protocolType.label}.")
+                is MtkResult.Err -> handleMtkError(res.error)
+            }
+        }
+    }
+
+    suspend fun requestManualSlaResponse(context: SlaChallengeContext): ByteArray? {
+        val deferred = CompletableDeferred<ByteArray?>()
+        pendingSlaDeferred = deferred
+        _slaChallengeError.value = null
+        _slaChallengePrompt.value = context
+        return try {
+            deferred.await()
+        } finally {
+            if (pendingSlaDeferred === deferred) pendingSlaDeferred = null
+            _slaChallengePrompt.value = null
+            _slaChallengeError.value = null
+        }
+    }
+
+    fun submitSlaSignedBytes(bytes: ByteArray) {
+        val ctx = _slaChallengePrompt.value ?: return
+        val valid = ManualHexSlaSigner.validateBinaryBytes(bytes, ctx.expectedResponseLength)
+        valid.fold(
+            onSuccess = {
+                _slaChallengeError.value = null
+                pendingSlaDeferred?.complete(it)
+            },
+            onFailure = { err ->
+                _slaChallengeError.value = err.message ?: "Invalid SLA response bytes."
+            }
+        )
+    }
+
+    fun onSignedSlaBinPicked(uri: Uri) {
+        vmScope.launch(Dispatchers.IO) {
+            val res = DaInspector.readAllLimited(getApplication<Application>().contentResolver, uri, maxBytes = 64 * 1024)
+            res.fold(
+                onSuccess = { bytes ->
+                    withContext(Dispatchers.Main.immediate) { submitSlaSignedBytes(bytes) }
+                },
+                onFailure = { err ->
+                    _slaChallengeError.value = err.message ?: "Unable to read signed SLA .bin file."
+                }
+            )
+        }
+    }
+
+    fun cancelSlaChallenge() {
+        _slaChallengeError.value = null
+        pendingSlaDeferred?.complete(null)
+        _slaChallengePrompt.value = null
+        logger.cancel("SLA_CHALLENGE", "User cancelled SLA challenge prompt.")
     }
 
     // --- Fastboot Actions ---
@@ -2840,6 +3089,30 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
 
         if (trimmed.equals("adb", ignoreCase = true) || trimmed.startsWith("adb ", ignoreCase = true)) {
             executeAdbTerminalCommand(trimmed)
+            return
+        }
+
+        if (trimmed.equals("auth status", ignoreCase = true)) {
+            val cfg = _mtkTelemetry.value.targetConfig
+            val report = authManager.evaluateReadiness(
+                targetConfig = cfg?.raw,
+                hasAuthFile = _authFile.value != null,
+                hasCertFile = _certFile.value != null,
+                hasSlaSigner = true
+            )
+            val lines = buildString {
+                appendLine("Auth Readiness: ${report.summaryLabel}")
+                appendLine("TARGET_CONFIG: ${cfg?.raw?.toHex32() ?: "Unread"} (SBC=${report.sbcRequired}, DAA=${report.daaRequired}, SLA=${report.slaRequired})")
+                appendLine("AUTH File: ${_authInspection.value?.let { "${it.fileName} (${it.sha256Hex.take(12)}…)" } ?: "None"}")
+                appendLine("CERT File: ${_certInspection.value?.let { "${it.fileName} (${it.sha256Hex.take(12)}…)" } ?: "None"}")
+                append("SLA Signer: Interactive Manual Hex / .bin prompt")
+            }
+            appendTerminal(TerminalLineKind.INFO, lines)
+            return
+        }
+
+        if (trimmed.equals("da", ignoreCase = true) || trimmed.startsWith("da ", ignoreCase = true)) {
+            executeDaTerminalCommand(trimmed)
             return
         }
 
@@ -4273,5 +4546,97 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
             logger.warn("SAF", "Invalid URI metadata query: ${e.message}")
         }
         return PickedFile(uri = uri, name = name, size = size)
+    }
+
+    private fun executeDaTerminalCommand(trimmed: String) {
+        val parts = trimmed.split(Regex("\\s+")).filter { it.isNotBlank() }
+        val sub = parts.getOrNull(1)?.lowercase() ?: "info"
+        when (sub) {
+            "schema" -> {
+                val (v5c, v5t) = _xflashMap.value.configuredCount()
+                val (v6c, v6t) = _xmlV6Schema.value.configuredCount()
+                val sb = StringBuilder()
+                sb.appendLine("Active DA Engine: ${_activeDaProtocol.value.label}")
+                sb.appendLine("V5 XFlash: $v5c/$v5t configured (missing: ${_xflashMap.value.missingCommands().size})")
+                sb.append("V6 XML: $v6c/$v6t configured (missing: ${_xmlV6Schema.value.missingCommands().size})")
+                appendTerminal(TerminalLineKind.INFO, sb.toString())
+            }
+            "info" -> {
+                val session = activeDaSession
+                val caps = session.capabilities
+                appendTerminal(
+                    TerminalLineKind.INFO,
+                    "Engine=${caps.protocolType.label} read=${caps.supportsRead} write=${caps.supportsWrite} erase=${caps.supportsErase} sla=${caps.supportsSla} emi=${caps.supportsEmiInit} missing=${caps.missingCommands.size}"
+                )
+                queryActiveDaInfo()
+            }
+            "read" -> {
+                val partition = parts.getOrNull(2)
+                if (partition.isNullOrBlank()) {
+                    appendTerminal(TerminalLineKind.FAIL, "Usage: da read <partition> [bytes]")
+                    return
+                }
+                val expectedBytes = parts.getOrNull(3)?.let { parseFlexibleLong(it) } ?: 0L
+                val outDir = File(StorageManagerHelper.downloadsDir(), "MtkRescue/pulled").apply { mkdirs() }
+                val outFile = File(outDir, "${partition}_readback.img")
+                val session = activeDaSession
+                launchUsbJob(stage = "DA_READ", label = "DA Read $partition") { token ->
+                    if (!ensureConnected(token, "DA_READ")) return@launchUsbJob
+                    when (val res = session.readPartition(partition, outFile, expectedBytes, token)) {
+                        is MtkResult.Ok -> {
+                            appendTerminal(TerminalLineKind.OKAY, "Read ${res.value}B from '$partition' -> ${outFile.absolutePath}")
+                            recordSuccess("DA_READ", "DA Read Complete", "Saved ${res.value} bytes to ${outFile.name}")
+                        }
+                        is MtkResult.Err -> {
+                            appendTerminal(TerminalLineKind.FAIL, "${res.error.code}: ${res.error.detail}")
+                            handleMtkError(res.error)
+                        }
+                    }
+                }
+            }
+            "write" -> {
+                val partition = parts.getOrNull(2)
+                val targetName = parts.getOrNull(3)
+                if (partition.isNullOrBlank() || targetName.isNullOrBlank()) {
+                    appendTerminal(TerminalLineKind.FAIL, "Usage: da write <partition> <file.img>")
+                    return
+                }
+                if (DaSafetyGuard.isProtected(partition)) {
+                    appendTerminal(
+                        TerminalLineKind.FAIL,
+                        "Blocked by Data-Safe Guard: '$partition' is a hard-locked critical partition."
+                    )
+                    return
+                }
+                val attached = _attachedTerminalFiles.value.firstOrNull {
+                    it.name.equals(targetName, ignoreCase = true)
+                }
+                val localFile = attached?.let {
+                    File(it.path).takeIf { f -> f.exists() && f.isFile }
+                } ?: File(_terminalCwd.value, targetName).takeIf { it.exists() && it.isFile }
+                if (localFile == null) {
+                    appendTerminal(TerminalLineKind.FAIL, "File '$targetName' not found in current dir or attached files.")
+                    return
+                }
+                val session = activeDaSession
+                launchUsbJob(stage = "DA_WRITE", label = "DA Write $partition") { token ->
+                    if (!ensureConnected(token, "DA_WRITE")) return@launchUsbJob
+                    when (val res = session.writePartition(partition, localFile, localFile.length(), token)) {
+                        is MtkResult.Ok -> {
+                            appendTerminal(TerminalLineKind.OKAY, "Wrote ${localFile.length()}B to '$partition'.")
+                            recordSuccess("DA_WRITE", "DA Write Complete", "Flashed ${localFile.name} to $partition")
+                        }
+                        is MtkResult.Err -> {
+                            appendTerminal(TerminalLineKind.FAIL, "${res.error.code}: ${res.error.detail}")
+                            handleMtkError(res.error)
+                        }
+                    }
+                }
+            }
+            else -> appendTerminal(
+                TerminalLineKind.FAIL,
+                "Unknown da subcommand '$sub'. Available: da info | da schema | da read <part> [bytes] | da write <part> <file>"
+            )
+        }
     }
 }

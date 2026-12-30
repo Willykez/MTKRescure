@@ -68,14 +68,20 @@ import com.example.core.model.OperationState
 import com.example.core.model.formatByteSize
 import com.example.core.model.toHex16
 import com.example.core.model.toHex32
+import com.example.core.mtk.AuthFileInspection
+import com.example.core.mtk.AuthHistoryEntry
+import com.example.core.mtk.DaDeviceStorageInfo
 import com.example.core.mtk.DaInspectionResult
+import com.example.core.mtk.DaProtocolType
 import com.example.core.mtk.TargetConfig
 import com.example.core.mtk.XFlashCommandMap
+import com.example.core.mtk.XmlV6Schema
 import com.example.core.state.OpAction
 import com.example.core.state.OpGate
 import com.example.ui.components.DaHeroBanner
 import com.example.ui.components.OpGateReasonLine
 import com.example.ui.components.OperationStatusBanner
+import com.example.ui.components.ProtocolSchemaCard
 import com.example.ui.components.TelemetryCard
 import com.example.ui.components.TelemetryKeyValue
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -123,16 +129,31 @@ fun DaPayloadScreen(
     onResetXFlashMap: () -> Unit,
     onCancel: () -> Unit,
     onDismissStatus: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    xmlV6Schema: XmlV6Schema = XmlV6Schema(),
+    activeDaProtocol: DaProtocolType = DaProtocolType.V5_XFLASH,
+    daStorageInfo: DaDeviceStorageInfo? = null,
+    authInspection: AuthFileInspection? = null,
+    certInspection: AuthFileInspection? = null,
+    authHistory: List<AuthHistoryEntry> = emptyList(),
+    onQueryDaInfo: () -> Unit = {},
+    onSendEmiViaDa: () -> Unit = {},
+    onImportXmlV6Json: (String) -> Result<XmlV6Schema> = { Result.failure(IllegalStateException("Not wired")) },
+    onExportXmlV6Json: () -> String = { xmlV6Schema.toJson() },
+    onResetXmlV6Schema: () -> Unit = {},
+    onClearAuthHistory: () -> Unit = {}
 ) {
     val sem = LocalTelemetryColors.current
     val isRunning = operationState is OperationState.Running
-    var selectedSegment by remember { mutableIntStateOf(0) } // 0=MTK DA, 1=Auth, 2=Custom
+    var selectedSegment by remember { mutableIntStateOf(0) } // 0 = DA & Protocol, 1 = Auth & SLA
     var showAdvanced by remember { mutableStateOf(false) }
     var showHexDump by remember { mutableStateOf(false) }
     var showXFlashDialog by remember { mutableStateOf(false) }
+    var showXmlV6Dialog by remember { mutableStateOf(false) }
     var xflashJsonDraft by remember { mutableStateOf("") }
+    var xmlV6JsonDraft by remember { mutableStateOf("") }
     var xflashError by remember { mutableStateOf<String?>(null) }
+    var xmlV6Error by remember { mutableStateOf<String?>(null) }
 
     val textFieldColors = mtkTextFieldColors()
 
@@ -162,7 +183,7 @@ fun DaPayloadScreen(
             DaHeroBanner()
         }
 
-        // 3-Way Segmented Pill Control: [ MTK DA ] [ Auth ] [ Custom ]
+        // 2-Way Segmented Pill Control: [ DA & Protocol ] [ Auth & SLA ]
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -177,28 +198,22 @@ fun DaPayloadScreen(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     DaSegmentPill(
-                        label = "MTK DA",
+                        label = "DA & Protocol",
                         icon = Icons.Rounded.Memory,
                         selected = selectedSegment == 0,
                         onClick = { selectedSegment = 0 },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("da_tab_protocol")
                     )
                     DaSegmentPill(
-                        label = "Auth",
+                        label = "Auth & SLA",
                         icon = Icons.Rounded.Key,
                         selected = selectedSegment == 1,
                         onClick = { selectedSegment = 1 },
-                        modifier = Modifier.weight(1f)
-                    )
-                    DaSegmentPill(
-                        label = "Custom",
-                        icon = Icons.Rounded.Link,
-                        selected = selectedSegment == 2,
-                        onClick = {
-                            selectedSegment = 2
-                            showAdvanced = true
-                        },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("da_tab_auth")
                     )
                 }
             }
@@ -287,13 +302,45 @@ fun DaPayloadScreen(
             }
         }
 
-        // Optional AUTH & Preloader Compact Single-Row SAF Selectors
+        // Optional AUTH, Cert & Diagnostics Card (prominent on Auth & SLA tab)
         item {
             TelemetryCard(
-                title = "Optional AUTH & Preloader",
+                title = "Auth, Cert & SLA Diagnostics",
                 borderColor = if (selectedSegment == 1) sem.blue.copy(alpha = 0.75f) else sem.cardBorder
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    // Active TARGET_CONFIG readiness summary
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = sem.surfaceElevated,
+                        border = BorderStroke(1.dp, sem.cardBorder)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            TelemetryKeyValue(
+                                "Active Engine",
+                                activeDaProtocol.label,
+                                valueColor = sem.brom
+                            )
+                            TelemetryKeyValue(
+                                "TARGET_CONFIG",
+                                targetConfig?.let {
+                                    "SBC=${if (it.sbcEnabled) "ON" else "OFF"} • DAA=${if (it.daaEnabled) "ON" else "OFF"} • SLA=${if (it.slaEnabled) "ON" else "OFF"}"
+                                } ?: "Unread — connect in BROM/Preloader",
+                                valueColor = if (targetConfig?.daaEnabled == true || targetConfig?.slaEnabled == true) sem.warning else sem.textSecondary
+                            )
+                            TelemetryKeyValue(
+                                "SLA Signer",
+                                "Interactive Manual Hex / .bin Prompt",
+                                valueColor = sem.textSecondary
+                            )
+                        }
+                    }
+
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             text = "Optional AUTH File (.auth/.bin)",
@@ -301,10 +348,11 @@ fun DaPayloadScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "For DAA/SLA; OEM Preloader challenges require server signing",
+                            text = authInspection?.let { "${it.formatHint} • SHA-256: ${it.sha256Hex.take(16)}…" }
+                                ?: "For DAA/SLA; OEM Preloader challenges require authorized signing",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         CompactSafFileRow(
@@ -341,20 +389,66 @@ fun DaPayloadScreen(
 
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "Optional Preloader File (.bin)",
+                            text = "Certificate File (.cert/.bin)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        certInspection?.let { info ->
+                            Text(
+                                text = "${info.formatHint} • SHA-256: ${info.sha256Hex.take(16)}…",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onPickCert,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, sem.cardBorder),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("pick_cert_button")
+                            ) {
+                                Text(certFile?.name ?: "Select Cert", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (certFile != null) {
+                                val sendCertGate = OpGate.evaluate(
+                                    action = OpAction.SEND_CERT,
+                                    deviceMode = deviceMode,
+                                    isBusy = isRunning,
+                                    hasRequiredFile = true
+                                )
+                                OutlinedButton(
+                                    onClick = onSendCert,
+                                    enabled = sendCertGate.isAllowed,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.testTag("send_cert_button")
+                                ) {
+                                    Text("Send Cert")
+                                }
+                            }
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Optional Preloader / EMI File (.bin)",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Optional EMI init after DA1; does not bypass failed Preloader handshake",
+                            text = "DRAM/EMI init is only needed on BROM cold start; Preloader may already init DRAM.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         CompactSafFileRow(
                             title = preloaderFile?.name ?: "Not selected • Optional",
-                            subtitle = preloaderFile?.let { formatByteSize(it.size) } ?: "Tap to select preloader .bin",
+                            subtitle = preloaderFile?.let { formatByteSize(it.size) } ?: "Tap to select preloader/EMI .bin",
                             hasFile = preloaderFile != null,
                             pickLabel = if (preloaderFile != null) "Change" else "Select",
                             pickTag = "pick_preloader_button",
@@ -362,6 +456,87 @@ fun DaPayloadScreen(
                             onPick = onPickPreloader,
                             onClear = onClearPreloader
                         )
+                        if (preloaderFile != null) {
+                            val emiGate = OpGate.evaluate(
+                                action = OpAction.DA_QUERY_INFO,
+                                deviceMode = deviceMode,
+                                isBusy = isRunning
+                            )
+                            OutlinedButton(
+                                onClick = onSendEmiViaDa,
+                                enabled = emiGate.isAllowed,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("send_emi_button")
+                            ) {
+                                Text("Init EMI via ${activeDaProtocol.label}")
+                            }
+                        }
+                    }
+
+                    if (selectedSegment == 1 || authHistory.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Authorization History (${authHistory.size})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = sem.textPrimary
+                                )
+                                if (authHistory.isNotEmpty()) {
+                                    TextButton(onClick = onClearAuthHistory) {
+                                        Text("Clear")
+                                    }
+                                }
+                            }
+                            if (authHistory.isEmpty()) {
+                                Text(
+                                    text = "No auth/cert exchanges recorded yet. Raw signed tokens are never stored.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = sem.textSecondary
+                                )
+                            } else {
+                                authHistory.take(5).forEach { entry ->
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = sem.surfaceElevated,
+                                        border = BorderStroke(1.dp, sem.cardBorder)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "${entry.stage} • ${entry.fileName}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = sem.textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${entry.timestampText} • ${entry.sha256Prefix}…",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = sem.textSecondary
+                                                )
+                                            }
+                                            Text(
+                                                text = entry.statusHex,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                                color = if (entry.success) sem.okTeal else sem.danger
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -371,7 +546,7 @@ fun DaPayloadScreen(
         item {
             TelemetryCard(
                 title = "Manual Overrides",
-                borderColor = if (selectedSegment == 2) sem.blue.copy(alpha = 0.75f) else sem.cardBorder
+                borderColor = sem.cardBorder
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -561,39 +736,53 @@ fun DaPayloadScreen(
                             }
                         }
 
-                        // XFlash Command Map JSON
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = sem.consoleBg,
-                            border = BorderStroke(1.dp, sem.cardBorder)
-                        ) {
-                            Column(modifier = Modifier.padding(10.dp)) {
-                                Text("XFlash Command Map (0xFEEEEEEF)", style = MaterialTheme.typography.labelMedium, color = sem.brom)
-                                Spacer(modifier = Modifier.height(4.dp))
-                                TelemetryKeyValue("WRITE_DATA", xflashMap.writeData.toHex32(), valueColor = sem.ok)
-                                TelemetryKeyValue("SYNC / READ", "${xflashMap.sync?.toHex32() ?: "UNSET"} / ${xflashMap.readData?.toHex32() ?: "UNSET"}")
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    FilterChip(
-                                        selected = false,
-                                        onClick = {
-                                            xflashJsonDraft = onExportXFlashJson()
-                                            xflashError = null
-                                            showXFlashDialog = true
-                                        },
-                                        label = { Text("Import / Export JSON") },
-                                        modifier = Modifier.testTag("edit_xflash_json_chip")
-                                    )
-                                    FilterChip(
-                                        selected = false,
-                                        onClick = onResetXFlashMap,
-                                        label = { Text("Reset Defaults") },
-                                        modifier = Modifier.testTag("reset_xflash_map_chip")
-                                    )
-                                }
-                            }
+                    }
+                }
+            }
+        }
+
+        // Always-visible Protocol Schema Card + DA Storage readout on DA & Protocol tab
+        if (selectedSegment == 0) {
+            item {
+                ProtocolSchemaCard(
+                    xflashMap = xflashMap,
+                    xmlV6Schema = xmlV6Schema,
+                    activeProtocol = activeDaProtocol,
+                    onImportXFlashJsonClick = {
+                        xflashJsonDraft = onExportXFlashJson()
+                        xflashError = null
+                        showXFlashDialog = true
+                    },
+                    onExportXFlashTemplate = {
+                        xflashJsonDraft = onExportXFlashJson()
+                        xflashError = null
+                        showXFlashDialog = true
+                    },
+                    onResetXFlashMap = onResetXFlashMap,
+                    onImportXmlSchemaClick = {
+                        xmlV6JsonDraft = onExportXmlV6Json()
+                        xmlV6Error = null
+                        showXmlV6Dialog = true
+                    },
+                    onExportXmlTemplate = {
+                        xmlV6JsonDraft = onExportXmlV6Json()
+                        xmlV6Error = null
+                        showXmlV6Dialog = true
+                    },
+                    onResetXmlSchema = onResetXmlV6Schema
+                )
+            }
+
+            if (daStorageInfo != null) {
+                item {
+                    TelemetryCard(title = "Active DA Storage Info", borderColor = sem.okTeal.copy(alpha = 0.6f)) {
+                        TelemetryKeyValue("Protocol", daStorageInfo.daVersion, valueColor = sem.brom)
+                        TelemetryKeyValue("Storage", daStorageInfo.storageType)
+                        if (daStorageInfo.packetLengthBytes > 0L) {
+                            TelemetryKeyValue("Packet Len", formatByteSize(daStorageInfo.packetLengthBytes))
+                        }
+                        if (daStorageInfo.chipIdHex.isNotBlank()) {
+                            TelemetryKeyValue("Chip ID", daStorageInfo.chipIdHex)
                         }
                     }
                 }
@@ -700,6 +889,28 @@ fun DaPayloadScreen(
                     OpGateReasonLine(gate = jumpDaGate)
                 }
 
+                val queryGate = OpGate.evaluate(
+                    action = OpAction.DA_QUERY_INFO,
+                    deviceMode = deviceMode,
+                    isBusy = isRunning
+                )
+                OutlinedButton(
+                    onClick = onQueryDaInfo,
+                    enabled = queryGate.isAllowed,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, sem.cardBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("query_da_info_button")
+                ) {
+                    Text(
+                        text = "QUERY STORAGE / DA INFO (${activeDaProtocol.label})",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+
                 // Dynamic bottom amber warning pill when DAA bit is set
                 if (targetConfig?.daaEnabled == true) {
                     Surface(
@@ -784,6 +995,63 @@ fun DaPayloadScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showXFlashDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
+    if (showXmlV6Dialog) {
+        AlertDialog(
+            onDismissRequest = { showXmlV6Dialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            titleContentColor = sem.textPrimary,
+            textContentColor = sem.textPrimary,
+            title = { Text("XML V6 Schema JSON") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Paste verified XML V6 data types & command templates. Leave unknown entries null (UNSET).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = xmlV6JsonDraft,
+                        onValueChange = {
+                            xmlV6JsonDraft = it
+                            xmlV6Error = null
+                        },
+                        minLines = 8,
+                        maxLines = 12,
+                        colors = textFieldColors,
+                        textStyle = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 11.sp
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("xml_v6_json_input")
+                    )
+                    xmlV6Error?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = sem.danger)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onImportXmlV6Json(xmlV6JsonDraft).fold(
+                            onSuccess = { showXmlV6Dialog = false },
+                            onFailure = { xmlV6Error = it.message ?: "Invalid XML V6 JSON" }
+                        )
+                    },
+                    modifier = Modifier.testTag("save_xml_v6_json_button")
+                ) {
+                    Text("Save Schema")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showXmlV6Dialog = false }) {
                     Text(stringResource(R.string.action_cancel))
                 }
             }

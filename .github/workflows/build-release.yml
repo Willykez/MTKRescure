@@ -126,6 +126,9 @@ jobs:
             cp "$GITHUB_WORKSPACE/debug.keystore" "$HOME/.android/debug.keystore"
           fi
 
+      - name: Run Unit Tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --stacktrace
 

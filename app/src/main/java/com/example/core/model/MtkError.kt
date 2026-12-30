@@ -216,6 +216,43 @@ sealed class MtkError(
         stage = atStage,
         status = AttemptStatus.ERROR
     )
+
+    data class SchemaIncomplete(
+        val protocol: String,
+        val missingKeys: List<String>,
+        val atStage: String = "SCHEMA_CHECK"
+    ) : MtkError(
+        code = "SCHEMA_INCOMPLETE",
+        title = "$protocol Map Incomplete",
+        detail = "Required command/template key(s) unset: ${missingKeys.joinToString(", ")}.",
+        nextStep = "Import a verified JSON map/schema inside DA & Protocol before sending this command.",
+        stage = atStage,
+        status = AttemptStatus.ERROR
+    )
+
+    data class XmlProtocolError(
+        val atStage: String,
+        val reason: String
+    ) : MtkError(
+        code = "XML_PROTOCOL_ERROR",
+        title = "XML V6 Protocol Error",
+        detail = reason,
+        nextStep = "Inspect the TX/RX XML trace in Logs and confirm the imported xml_v6_schema.json matches this DA version.",
+        stage = atStage,
+        status = AttemptStatus.ERROR
+    )
+
+    data class SlaResponseInvalid(
+        val reason: String,
+        val atStage: String = "SLA_CHALLENGE"
+    ) : MtkError(
+        code = "SLA_RESPONSE_INVALID",
+        title = "Invalid SLA Response",
+        detail = reason,
+        nextStep = "Provide valid even-length hexadecimal bytes or a readable signed .bin file matching the target's requirement.",
+        stage = atStage,
+        status = AttemptStatus.BLOCKED_AUTH
+    )
 }
 
 data class AttemptSummary(

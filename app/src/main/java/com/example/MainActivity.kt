@@ -110,6 +110,7 @@ import com.example.ui.components.PreFlashConfirmDialog
 import com.example.ui.components.ProtectedPartitionDialog
 import com.example.ui.components.SafetyRescueSheet
 import com.example.ui.components.TextPreviewSheet
+import com.example.ui.components.SlaChallengeDialog
 import com.example.ui.screens.DaPayloadScreen
 import com.example.ui.screens.FlashHubScreen
 import com.example.ui.screens.LogsScreen
@@ -223,6 +224,26 @@ class MainActivity : ComponentActivity() {
         uri?.let { viewModel.exportChipProfilesToUri(it) }
     }
 
+    private var pendingSlaChallengeBytes: ByteArray? = null
+
+    private val exportSlaChallengeLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        val bytes = pendingSlaChallengeBytes
+        pendingSlaChallengeBytes = null
+        if (uri != null && bytes != null) {
+            runCatching {
+                contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+            }
+        }
+    }
+
+    private val pickSignedSlaBinLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        uri?.let { viewModel.onSignedSlaBinPicked(it) }
+    }
+
     override fun onStart() {
         super.onStart()
         viewModel.onStart()
@@ -301,7 +322,12 @@ class MainActivity : ComponentActivity() {
                     onImportChipProfiles = {
                         importChipProfilesLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                     },
-                    onExportChipProfiles = { exportChipProfilesLauncher.launch("chip_profiles.json") }
+                    onExportChipProfiles = { exportChipProfilesLauncher.launch("chip_profiles.json") },
+                    onExportSlaChallenge = { ctx ->
+                        pendingSlaChallengeBytes = ctx.challengeBytes
+                        exportSlaChallengeLauncher.launch("sla_challenge_${ctx.hwCodeHex.ifBlank { "mtk" }}.bin")
+                    },
+                    onPickSignedSlaBin = { pickSignedSlaBinLauncher.launch(arrayOf("*/*")) }
                 )
             }
         }
@@ -330,7 +356,9 @@ private fun MtkRescueApp(
     onRequestAllFilesAccess: () -> Unit,
     onExportLogs: () -> Unit,
     onImportChipProfiles: () -> Unit,
-    onExportChipProfiles: () -> Unit
+    onExportChipProfiles: () -> Unit,
+    onExportSlaChallenge: (com.example.core.mtk.SlaChallengeContext) -> Unit,
+    onPickSignedSlaBin: () -> Unit
 ) {
     val sem = LocalTelemetryColors.current
     val haptics = LocalHapticFeedback.current
@@ -358,6 +386,14 @@ private fun MtkRescueApp(
     val bromPayloadFile by viewModel.bromPayloadFile.collectAsStateWithLifecycle()
     val bromPayloadAddrHex by viewModel.bromPayloadAddrHex.collectAsStateWithLifecycle()
     val xflashMap by viewModel.xflashMap.collectAsStateWithLifecycle()
+    val xmlV6Schema by viewModel.xmlV6Schema.collectAsStateWithLifecycle()
+    val activeDaProtocol by viewModel.activeDaProtocol.collectAsStateWithLifecycle()
+    val daStorageInfo by viewModel.daStorageInfo.collectAsStateWithLifecycle()
+    val authInspection by viewModel.authInspection.collectAsStateWithLifecycle()
+    val certInspection by viewModel.certInspection.collectAsStateWithLifecycle()
+    val authHistory by viewModel.authHistory.collectAsStateWithLifecycle()
+    val slaChallengePrompt by viewModel.slaChallengePrompt.collectAsStateWithLifecycle()
+    val slaChallengeError by viewModel.slaChallengeError.collectAsStateWithLifecycle()
     val fastbootState by viewModel.fastbootState.collectAsStateWithLifecycle()
     val scatterState by viewModel.scatterState.collectAsStateWithLifecycle()
     val bootControlState by viewModel.bootControlState.collectAsStateWithLifecycle()
@@ -398,8 +434,10 @@ private fun MtkRescueApp(
     val stepper = remember(snapshot, telemetry, opState, attemptSummary) {
         ConnectionStepperMapper.compute(snapshot, telemetry, opState, attemptSummary)
     }
-    val daProtocolLabel = daInspection?.format?.label ?: "—"
-    val storageLabel = scatterState.result?.identity?.storage?.takeIf { it != "Unknown" } ?: "—"
+    val daProtocolLabel = daInspection?.recommendedProtocol?.label ?: activeDaProtocol.label
+    val storageLabel = daStorageInfo?.storageType?.takeIf { it != "Unknown" && it.isNotBlank() }
+        ?: scatterState.result?.identity?.storage?.takeIf { it != "Unknown" }
+        ?: "—"
 
     // Keep screen awake strictly while an active USB download/flash coroutine is running.
     val view = LocalView.current
@@ -652,7 +690,19 @@ private fun MtkRescueApp(
                             onExportXFlashJson = viewModel::exportXFlashJson,
                             onResetXFlashMap = viewModel::resetXFlashMap,
                             onCancel = { viewModel.cancelActiveOperation(reason = "Cancelled from DA tab") },
-                            onDismissStatus = viewModel::dismissOperationError
+                            onDismissStatus = viewModel::dismissOperationError,
+                            xmlV6Schema = xmlV6Schema,
+                            activeDaProtocol = activeDaProtocol,
+                            daStorageInfo = daStorageInfo,
+                            authInspection = authInspection,
+                            certInspection = certInspection,
+                            authHistory = authHistory,
+                            onQueryDaInfo = viewModel::queryActiveDaInfo,
+                            onSendEmiViaDa = viewModel::sendOptionalEmiViaDa,
+                            onImportXmlV6Json = viewModel::importXmlV6Schema,
+                            onExportXmlV6Json = viewModel::exportXmlV6Schema,
+                            onResetXmlV6Schema = viewModel::resetXmlV6Schema,
+                            onClearAuthHistory = viewModel::clearAuthHistory
                         )
                         AppNavTab.FLASH -> FlashHubScreen(
                             fastbootState = fastbootState,
@@ -1090,4 +1140,15 @@ private fun MtkRescueApp(
         source = adbPreviewSource,
         onDismiss = viewModel::clearAdbPreview
     )
+
+    slaChallengePrompt?.let { ctx ->
+        SlaChallengeDialog(
+            context = ctx,
+            onSubmitSignedBytes = viewModel::submitSlaSignedBytes,
+            onExportChallengeBin = onExportSlaChallenge,
+            onPickSignedBinFile = onPickSignedSlaBin,
+            onCancel = viewModel::cancelSlaChallenge,
+            externalError = slaChallengeError
+        )
+    }
 }
