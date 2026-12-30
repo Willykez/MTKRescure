@@ -14,7 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import com.example.ui.components.GlassSurface as Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -55,8 +55,8 @@ fun MtkSurfaceCard(
     val sem = LocalTelemetryColors.current
     val tokens = LocalAppearanceTokens.current
     val isIosGlass = tokens.state.visualSkin == VisualSkin.IOS_LIQUID_GLASS
-    val effectiveCorner = overrideCornerDp ?: LOCKED_CARD_CORNER_DP
-    val effectivePadding = overridePaddingDp ?: LOCKED_CARD_PADDING_DP
+    val effectiveCorner = overrideCornerDp ?: tokens.cardCornerDp
+    val effectivePadding = overridePaddingDp ?: tokens.cardPaddingDp
     val shape: Shape = RoundedCornerShape(effectiveCorner)
 
     if (isIosGlass) {

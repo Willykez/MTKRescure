@@ -134,19 +134,19 @@ fun LiquidGlassChromeBox(
             alpha = tintAlphaOverride ?: if (isLiquidTier) 0.46f else if (isStandardTier) 0.60f else 0.86f
         )
         tokens.isAmoled -> Color(0xFF0A0F18).copy(
-            alpha = tintAlphaOverride ?: if (usePrismalPipeline) 0.72f else 0.90f
+            alpha = tintAlphaOverride ?: if (isLiquidTier) 0.60f else if (usePrismalPipeline) 0.72f else 0.90f
         )
         sem.isDark && isIosGlass -> Color(0xFF0B1424).copy(
             alpha = tintAlphaOverride ?: if (isLiquidTier) 0.34f else if (isStandardTier) 0.50f else 0.80f
         )
         sem.isDark -> Color(0xFF121A2B).copy(
-            alpha = tintAlphaOverride ?: if (usePrismalPipeline) 0.68f else 0.86f
+            alpha = tintAlphaOverride ?: if (isLiquidTier) 0.56f else if (usePrismalPipeline) 0.68f else 0.86f
         )
         isIosGlass -> Color(0xFFF6F9FF).copy(
             alpha = tintAlphaOverride ?: if (isLiquidTier) 0.40f else if (isStandardTier) 0.56f else 0.86f
         )
         else -> Color(0xFFF5F7FC).copy(
-            alpha = tintAlphaOverride ?: if (usePrismalPipeline) 0.74f else 0.90f
+            alpha = tintAlphaOverride ?: if (isLiquidTier) 0.62f else if (usePrismalPipeline) 0.74f else 0.90f
         )
     }
 
@@ -249,13 +249,13 @@ fun LiquidGlassChromeBox(
                             colorControls(
                                 brightness = if (sem.isDark) 0.01f else 0.02f,
                                 contrast = 1.02f,
-                                saturation = 1.08f
+                                saturation = 1.22f
                             )
                             prismalBlur(blurPx)
                             prismalLens(
-                                refractionHeight = (refractHPx * 0.45f).coerceAtLeast(1f),
-                                refractionAmount = (refractAPx * 0.22f).coerceAtLeast(0f),
-                                depthEffect = false,
+                                refractionHeight = (refractHPx * 0.80f).coerceAtLeast(1f),
+                                refractionAmount = (refractAPx * 0.65f).coerceAtLeast(0f),
+                                depthEffect = true,
                                 chromaticAberration = 0f
                             )
                         }
@@ -619,8 +619,7 @@ fun LiquidGlassCard(
     val pad = overridePaddingDp ?: tokens.cardPaddingDp
     val shape = RoundedCornerShape(corner)
     val shadowElev = when {
-        tokens.isAmoled -> 0.dp
-        isIosGlass -> if (sem.isDark) 6.dp else 8.dp
+        tokens.isAmoled || isIosGlass -> 0.dp
         else -> if (sem.isDark) 2.dp else 4.dp
     }
 

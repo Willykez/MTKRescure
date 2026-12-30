@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.Role
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -301,8 +304,8 @@ private fun OneUiSlidingFloatingTabBar(
             .fillMaxWidth(),
         shape = capsuleShape,
         cornerRadiusDp = 32.dp,
-        refractionHeightDp = 7.dp,
-        refractionAmountDp = 5.dp,
+        refractionHeightDp = 16.dp,
+        refractionAmountDp = 22.dp,
         chromaticAberration = 0f,
         blurRadiusDp = 10.dp,
         shadowElevation = if (sem.isDark) 10.dp else 12.dp,
@@ -353,16 +356,11 @@ private fun OneUiSlidingFloatingTabBar(
             val slotWidth = maxWidth / items.size
             val slotWidthPx = constraints.maxWidth.toFloat() / items.size
             val travelDelta = abs(animatedIndex - targetIndex)
-            val pillScaleX by animateFloatAsState(
-                targetValue = if (!allowMotion) 1f else if (isDragging || travelDelta > 0.05f) 1.04f else 1f,
-                animationSpec = if (allowMotion) spring(dampingRatio = Spring.DampingRatioMediumBouncy) else snap(),
-                label = "one_ui_pill_sx"
-            )
-            val pillScaleY by animateFloatAsState(
-                targetValue = if (!allowMotion) 1f else if (travelDelta > 0.05f) 0.96f else 1f,
-                animationSpec = if (allowMotion) spring(dampingRatio = Spring.DampingRatioMediumBouncy) else snap(),
-                label = "one_ui_pill_sy"
-            )
+            // Gel motion: the pill stretches with the distance still to travel and lifts under a finger.
+            val stretch = if (allowMotion) travelDelta.coerceAtMost(1f) else 0f
+            val lift = if (allowMotion) pressSheen * 0.04f else 0f
+            val pillScaleX = 1f + stretch * 0.24f + lift
+            val pillScaleY = 1f - stretch * 0.12f + lift
 
             Box(
                 modifier = Modifier
@@ -376,6 +374,13 @@ private fun OneUiSlidingFloatingTabBar(
                     .padding(horizontal = 2.dp, vertical = 1.dp)
                     .clip(pillShape)
                     .background(activeBg, pillShape)
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.White.copy(alpha = if (sem.isDark) 0.14f else 0.55f),
+                            0.55f to Color.Transparent
+                        ),
+                        pillShape
+                    )
                     .border(0.75.dp, pillBorder, pillShape)
             )
 
@@ -411,7 +416,9 @@ private fun OneUiSlidingFloatingTabBar(
                                 scaleY = itemScale
                             }
                             .clip(pillShape)
+                            .semantics { selected = idx == selectedIndex }
                             .clickable(
+                                role = Role.Tab,
                                 interactionSource = interactionSource,
                                 indication = ripple(bounded = true, color = MaterialTheme.colorScheme.primary),
                                 onClick = {
@@ -428,7 +435,7 @@ private fun OneUiSlidingFloatingTabBar(
                     ) {
                         Icon(
                             imageVector = if (active) item.activeIcon else item.inactiveIcon,
-                            contentDescription = item.label,
+                            contentDescription = null,
                             tint = tint,
                             modifier = Modifier.size(21.dp)
                         )

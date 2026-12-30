@@ -453,8 +453,8 @@ fun MtkRescueTheme(
         state = appearance,
         isDark = isDark,
         isAmoled = isAmoled,
-        cardCornerDp = LOCKED_CARD_CORNER_DP,
-        cardPaddingDp = LOCKED_CARD_PADDING_DP,
+        cardCornerDp = if (appearance.visualSkin == VisualSkin.IOS_LIQUID_GLASS) LOCKED_CARD_CORNER_DP else 28.dp,
+        cardPaddingDp = if (appearance.visualSkin == VisualSkin.IOS_LIQUID_GLASS) LOCKED_CARD_PADDING_DP else 20.dp,
         sectionSpacingDp = LOCKED_SECTION_SPACING_DP,
         horizontalGutterDp = LOCKED_HORIZONTAL_GUTTER_DP,
         extraBottomPadding = extraBottomPadding
