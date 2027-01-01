@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.WindowInsets
 import android.content.ClipData
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -150,7 +153,8 @@ fun TerminalScreen(
         val lower = inputText.trimStart().lowercase()
         (lower.startsWith("boot") || lower.startsWith("flash")) && attachedFiles.isEmpty()
     }
-    val bottomClearance = maxOf(tokens.extraBottomPadding, LocalBottomBarClearance.current)
+    val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val bottomClearance = if (keyboardOpen) 0.dp else maxOf(tokens.extraBottomPadding, LocalBottomBarClearance.current)
 
     Column(
         modifier = modifier

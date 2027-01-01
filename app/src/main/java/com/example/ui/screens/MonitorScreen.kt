@@ -120,9 +120,9 @@ fun MonitorScreen(
         else -> MaterialTheme.colorScheme.surfaceContainer
     }
     val topBreath = 10.dp
-    val bottomPad = 14.dp + maxOf(tokens.extraBottomPadding, LocalBottomBarClearance.current)
+    val bottomPad = maxOf(tokens.extraBottomPadding, LocalBottomBarClearance.current)
     val hGutter = tokens.horizontalGutterDp
-    val vGap = tokens.sectionSpacingDp
+    val vGap = 10.dp
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -218,7 +218,10 @@ fun MonitorScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    IconButton(
+                    IconButton(onClick = onOpenRescueGuide, modifier = Modifier.testTag("monitor_rescue_guide_button")) {
+                    Icon(Icons.Rounded.MedicalServices, "Rescue Guide", tint = sem.okTeal, modifier = Modifier.size(22.dp))
+                }
+                IconButton(
                         onClick = if (snapshot.isConnected && !isRunning) onDisconnect else onRescan,
                         modifier = Modifier.testTag(if (snapshot.isConnected) "disconnect_usb_button" else "rescan_usb_button")
                     ) {
@@ -234,21 +237,11 @@ fun MonitorScreen(
         }
 
         // Subtle Rescue Guide & ADB Target Files shortcut row
-        item {
+        if (snapshot.mode.isAdbFamily) item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedButton(
-                    onClick = onOpenRescueGuide,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, sem.cardBorder),
-                    modifier = Modifier.weight(1f).height(48.dp).testTag("monitor_rescue_guide_button")
-                ) {
-                    Icon(Icons.Rounded.MedicalServices, contentDescription = null, tint = sem.okTeal, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Rescue Guide", fontSize = 12.sp, maxLines = 1)
-                }
                 if (snapshot.mode.isAdbFamily) {
                     Button(
                         onClick = onOpenTargetFiles,
@@ -463,6 +456,8 @@ fun MonitorScreen(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(Modifier.weight(1.8f)) {
                 if (isRunning) {
                     Button(
                         onClick = onCancel,
@@ -489,9 +484,9 @@ fun MonitorScreen(
                     val primaryLabel = if (
                         snapshot.mode == DeviceMode.FASTBOOT || snapshot.mode == DeviceMode.FASTBOOTD
                     ) {
-                        "READ FASTBOOT VARS"
+                        "READ VARS"
                     } else {
-                        "WAIT & AUTO-HANDSHAKE"
+                        "AUTO-HANDSHAKE"
                     }
                     Box(
                         modifier = Modifier
@@ -525,6 +520,7 @@ fun MonitorScreen(
                     }
                 }
 
+                }
                 val probeGate = OpGate.evaluate(
                     action = OpAction.PROBE_PRELOADER,
                     deviceMode = snapshot.mode,
@@ -532,6 +528,7 @@ fun MonitorScreen(
                 )
                 OutlinedButton(
                     onClick = onProbePreloader,
+                    contentPadding = PaddingValues(horizontal = 6.dp),
                     enabled = probeGate.isAllowed,
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, sem.cardBorder),
@@ -541,15 +538,17 @@ fun MonitorScreen(
                         disabledContentColor = sem.textMuted
                     ),
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
+                        .weight(1f)
+                        .height(52.dp)
                         .testTag("probe_preloader_button")
                 ) {
                     Text(
-                        text = "Probe Fastboot",
+                        text = "Probe",
+                        maxLines = 1,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold
                     )
+                }
                 }
 
                 AnimatedVisibility(visible = !telemetry.lastProbeResult.isNullOrBlank()) {
@@ -610,7 +609,6 @@ fun MonitorScreen(
             }
         }
 
-        item { Spacer(modifier = Modifier.height(6.dp)) }
     }
 }
 

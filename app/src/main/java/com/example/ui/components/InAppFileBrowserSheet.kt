@@ -117,7 +117,12 @@ fun InAppFileBrowserSheet(
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var currentDir by remember { mutableStateOf(StorageManagerHelper.downloadsDir()) }
+    val prefs = LocalContext.current.getSharedPreferences("file_browser", android.content.Context.MODE_PRIVATE)
+    var currentDir by remember {
+        val last = prefs.getString("last_dir", null)?.let { File(it) }?.takeIf { it.isDirectory && it.canRead() }
+        mutableStateOf(last ?: android.os.Environment.getExternalStorageDirectory())
+    }
+    LaunchedEffect(currentDir) { prefs.edit().putString("last_dir", currentDir.absolutePath).apply() }
     var volumes by remember { mutableStateOf<List<StorageVolumeInfo>>(emptyList()) }
     var volumeRefreshTick by remember { mutableStateOf(0) }
     var filter by remember(initialFilter) { mutableStateOf(initialFilter) }
