@@ -143,6 +143,9 @@ class UsbTransport(
     private val _snapshot = MutableStateFlow(UsbDeviceSnapshot())
     val snapshot: StateFlow<UsbDeviceSnapshot> = _snapshot.asStateFlow()
 
+    private val _allDevices = MutableStateFlow<List<UsbDeviceSnapshot>>(emptyList())
+    val allDevices: StateFlow<List<UsbDeviceSnapshot>> = _allDevices.asStateFlow()
+
     val isOpen: Boolean
         get() = !detachedFlag.get() && activeConnection != null && endpointIn != null && endpointOut != null
 
@@ -322,11 +325,13 @@ class UsbTransport(
     fun scanDevices(): UsbDevice? {
         val manager = usbManager ?: run {
             _snapshot.value = UsbDeviceSnapshot()
+            _allDevices.value = emptyList()
             return null
         }
         val list = manager.deviceList.values.toList()
         if (list.isEmpty()) {
             lastAttachDeviceName = null
+            _allDevices.value = emptyList()
             if (activeConnection == null || detachedFlag.get()) {
                 _snapshot.value = UsbDeviceSnapshot()
             } else {
@@ -364,15 +369,43 @@ class UsbTransport(
         val outEp = endpoints?.second
         val prev = _snapshot.value
 
-        _snapshot.value = UsbDeviceSnapshot(
-            deviceName = selected.deviceName,
-            vendorId = selected.vendorId,
-            productId = selected.productId,
-            manufacturer = safeGet { selected.manufacturerName },
-            productName = safeGet { selected.productName },
-            serialNumber = if (hasPerm) safeGet { selected.serialNumber } else null,
-            mode = mode,
-            hasPermission = hasPerm,
+        _allDevices.value = list
+            .sortedBy { DeviceDetector.modePriority(detectMode(it)) }
+            .map { dev -> buildDeviceSnapshot(dev, manager, list.size) }
+
+        val activeSnap = _allDevices.value.firstOrNull { it.deviceName == selected.deviceName }
+            ?: buildDeviceSnapshot(selected, manager, list.size)
+        _snapshot.value = activeSnap
+        return selected
+    }
+
+    private fun buildDeviceSnapshot(
+        dev: UsbDevice,
+        manager: UsbManager,
+        totalCount: Int
+    ): UsbDeviceSnapshot {
+        val devMode = detectMode(dev)
+        val devHasPerm = manager.hasPermission(dev)
+        val isSameActive = !detachedFlag.get() && activeConnection != null && activeDevice?.deviceName == dev.deviceName
+        val chosenInterface = selectDataInterface(dev, devMode)
+        val ctrlIntf = if (devMode == DeviceMode.BROM || devMode == DeviceMode.PRELOADER) {
+            selectCdcControlInterface(dev)?.takeIf { it.id != chosenInterface?.id }
+        } else {
+            null
+        }
+        val endpoints = chosenInterface?.let { findBulkEndpoints(it) }
+        val inEp = endpoints?.first
+        val outEp = endpoints?.second
+        val prev = _snapshot.value
+        return UsbDeviceSnapshot(
+            deviceName = dev.deviceName,
+            vendorId = dev.vendorId,
+            productId = dev.productId,
+            manufacturer = safeGet { dev.manufacturerName },
+            productName = safeGet { dev.productName },
+            serialNumber = if (devHasPerm) safeGet { dev.serialNumber } else null,
+            mode = devMode,
+            hasPermission = devHasPerm,
             isConnected = isSameActive,
             interfaceId = chosenInterface?.id,
             interfaceClass = chosenInterface?.interfaceClass,
@@ -392,11 +425,65 @@ class UsbTransport(
             ),
             fileDescriptor = if (isSameActive) activeConnection?.fileDescriptor else null,
             cdcConfigured = if (isSameActive) prev.cdcConfigured else false,
-            deviceClass = selected.deviceClass,
-            interfaceCount = selected.interfaceCount,
-            matchedDeviceCount = list.size
+            deviceClass = dev.deviceClass,
+            interfaceCount = dev.interfaceCount,
+            matchedDeviceCount = totalCount
         )
-        return selected
+    }
+
+    fun findDeviceByName(deviceName: String): UsbDevice? =
+        usbManager?.deviceList?.values?.firstOrNull { it.deviceName == deviceName }
+
+    fun requestPermissionForDevice(deviceName: String): Boolean {
+        val dev = findDeviceByName(deviceName) ?: return false
+        return requestPermissionImmediate(dev)
+    }
+
+    suspend fun selectAndOpenDevice(
+        deviceName: String,
+        timeoutMs: Long = 20_000L,
+        stage: String = "DEVICE_SWITCH",
+        cancellationToken: CancellationToken? = null
+    ): UsbOpenResult = withContext(Dispatchers.IO) {
+        val manager = usbManager
+            ?: return@withContext UsbOpenResult.Failed(MtkError.UsbIoError(stage, "UsbManager unavailable."))
+        val device = findDeviceByName(deviceName)
+            ?: return@withContext UsbOpenResult.Failed(
+                MtkError.UsbDisconnected(stage, "Device is no longer attached.")
+            )
+        cancellationToken?.throwIfCancelled("Cancelled before switching device")
+        if (!manager.hasPermission(device)) {
+            val deferred = CompletableDeferred<Boolean>()
+            pendingPermissionDeviceName = device.deviceName
+            pendingPermissionDeferred = deferred
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val intent = Intent(permissionAction).apply { setPackage(context.packageName) }
+            val pi = PendingIntent.getBroadcast(context, 0, intent, flags)
+            val granted = try {
+                manager.requestPermission(device, pi)
+                withTimeoutOrNull(timeoutMs) { deferred.await() } ?: false
+            } finally {
+                if (pendingPermissionDeferred === deferred) {
+                    pendingPermissionDeferred = null
+                    pendingPermissionDeviceName = null
+                }
+            }
+            if (!granted) {
+                return@withContext UsbOpenResult.Failed(
+                    MtkError.UsbPermissionDenied(
+                        atStage = stage,
+                        reason = "USB permission denied for ${device.vendorId.toHex16()}:${device.productId.toHex16()}."
+                    )
+                )
+            }
+        }
+        val opened = openDevice(device, stage)
+        scanDevices()
+        opened
     }
 
     /**

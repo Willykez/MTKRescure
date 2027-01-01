@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Handshake
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.MedicalServices
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.UsbOff
@@ -47,6 +48,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.core.adb.AdbDeviceInfo
+import com.example.core.adb.AdbSessionState
 import com.example.core.diagnostics.CrashReportInfo
 import com.example.core.model.AttemptSummary
 import com.example.core.model.ConnectionStepperState
@@ -98,6 +101,9 @@ fun MonitorScreen(
     fastbootVars: Map<String, String> = emptyMap(),
     maxDownloadSizeBytes: Long? = null,
     onReadGetvarAll: () -> Unit = {},
+    onOpenRebootMenu: () -> Unit = {},
+    adbState: AdbSessionState = AdbSessionState.Disconnected,
+    adbDeviceInfo: AdbDeviceInfo = AdbDeviceInfo(),
     modifier: Modifier = Modifier
 ) {
     val sem = LocalTelemetryColors.current
@@ -236,6 +242,48 @@ fun MonitorScreen(
             }
         }
 
+        // Crisp ADB RSA authorization prompt banner
+        if (adbState is AdbSessionState.AwaitingAuth) {
+            item {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("monitor_adb_awaiting_auth_card"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = sem.warningContainer,
+                    border = BorderStroke(1.dp, sem.warning.copy(alpha = 0.65f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.Handshake, contentDescription = null, tint = sem.warning, modifier = Modifier.size(22.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Approve on device",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = sem.warning
+                            )
+                            Text(
+                                text = "Allow USB debugging RSA key on the target phone.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(onClick = onCancel, modifier = Modifier.testTag("monitor_adb_auth_cancel_button")) {
+                            Icon(Icons.Rounded.Cancel, contentDescription = "Cancel authorization", tint = sem.warning, modifier = Modifier.size(20.dp))
+                        }
+                    }
+                }
+            }
+        }
+
         // Subtle Rescue Guide & ADB Target Files shortcut row
         if (snapshot.mode.isAdbFamily) item {
             Row(
@@ -288,44 +336,147 @@ fun MonitorScreen(
             ConnectionStepperCard(stepper = stepper)
         }
 
-        // Fastboot Slot / Unlocked / Max DL quick card when in Fastboot or vars are populated
-        if (snapshot.mode == DeviceMode.FASTBOOT || snapshot.mode == DeviceMode.FASTBOOTD || fastbootVars.isNotEmpty()) {
-            item {
-                val slotVal = fastbootVars["current-slot"]?.let { "_${it.removePrefix("_")}" } ?: "—"
-                val unlockedVal = fastbootVars["unlocked"] ?: "—"
-                val maxDlLabel = maxDownloadSizeBytes?.let { formatByteSize(it) } ?: "—"
-                LiquidGlassCard(overridePaddingDp = 14.dp) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        DeviceGridCell("Slot", slotVal, Modifier.weight(1f), sem.blue)
-                        DeviceGridCell(
-                            "Unlocked",
-                            unlockedVal,
-                            Modifier.weight(1f),
-                            when {
-                                unlockedVal.equals("yes", true) -> sem.okTeal
-                                unlockedVal.equals("no", true) -> sem.warning
-                                else -> sem.mutedText
-                            }
-                        )
-                        DeviceGridCell("Max DL", maxDlLabel, Modifier.weight(1.2f))
+        // Mode-adaptive 3-tile summary + unified Read Info & Reboot buttons
+        item {
+            val (m1Label, m1Val, m1Color) = when {
+                snapshot.mode == DeviceMode.ADB_SIDELOAD -> Triple(
+                    "Mode",
+                    "Sideload",
+                    statusColor
+                )
+                snapshot.mode.isAdbFamily -> Triple(
+                    "Model",
+                    adbDeviceInfo.model.ifBlank { "-" },
+                    if (adbDeviceInfo.model.isNotBlank()) sem.blue else sem.mutedText
+                )
+                snapshot.mode.isFastbootFamily || fastbootVars.isNotEmpty() -> Triple(
+                    "Slot",
+                    fastbootVars["current-slot"]?.let { "_${it.removePrefix("_")}" } ?: "-",
+                    sem.blue
+                )
+                snapshot.mode.isMtkMode -> Triple(
+                    "Chip",
+                    telemetry.chipProfile?.name?.takeIf { !telemetry.chipProfile.isGenericUnknown }
+                        ?: telemetry.hwCode?.toHex16() ?: "-",
+                    if (telemetry.hwCode != null) sem.okTeal else sem.mutedText
+                )
+                else -> Triple(
+                    "Mode",
+                    com.example.core.model.ModeCapability.shortModeName(snapshot.mode),
+                    statusColor
+                )
+            }
+            val (m2Label, m2Val, m2Color) = when {
+                snapshot.mode == DeviceMode.ADB_SIDELOAD -> Triple(
+                    "Banner",
+                    adbDeviceInfo.banner.ifBlank { "sideload::" },
+                    sem.okTeal
+                )
+                snapshot.mode.isAdbFamily -> {
+                    val ver = when {
+                        adbDeviceInfo.androidVersion.isNotBlank() && adbDeviceInfo.sdkInt.isNotBlank() ->
+                            "${adbDeviceInfo.androidVersion} (${adbDeviceInfo.sdkInt})"
+                        adbDeviceInfo.androidVersion.isNotBlank() -> adbDeviceInfo.androidVersion
+                        else -> "-"
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Triple("Android", ver, if (ver != "-") sem.okTeal else sem.mutedText)
+                }
+                snapshot.mode.isFastbootFamily || fastbootVars.isNotEmpty() -> {
+                    val u = fastbootVars["unlocked"]?.ifBlank { "-" } ?: "-"
+                    Triple(
+                        "Unlocked",
+                        u,
+                        when {
+                            u.equals("yes", true) -> sem.okTeal
+                            u.equals("no", true) -> sem.warning
+                            else -> sem.mutedText
+                        }
+                    )
+                }
+                snapshot.mode.isMtkMode -> {
+                    val cfg = telemetry.targetConfig
+                    val secSummary = if (cfg == null) {
+                        "-"
+                    } else {
+                        buildList {
+                            if (cfg.sbcEnabled) add("SBC")
+                            if (cfg.daaEnabled) add("DAA")
+                            if (cfg.slaEnabled) add("SLA")
+                        }.ifEmpty { listOf("Open") }.joinToString("/")
+                    }
+                    Triple(
+                        "Security",
+                        secSummary,
+                        if (cfg?.daaEnabled == true || cfg?.slaEnabled == true) sem.warning else sem.okTeal
+                    )
+                }
+                else -> Triple(
+                    "Link",
+                    if (snapshot.isConnected) "Active" else if (isAttached) "Attached" else "-",
+                    if (snapshot.isConnected) sem.okTeal else sem.mutedText
+                )
+            }
+            val (m3Label, m3Val) = when {
+                snapshot.mode == DeviceMode.ADB_SIDELOAD -> "Shell" to "Disabled"
+                snapshot.mode.isAdbFamily -> {
+                    val lockVal = when (adbDeviceInfo.flashLocked) {
+                        "0" -> "Unlocked"
+                        "1" -> "Locked"
+                        else -> adbDeviceInfo.slotSuffix.ifBlank { "-" }
+                    }
+                    val lockLbl = if (adbDeviceInfo.flashLocked.isNotBlank()) "Lock" else "Slot"
+                    lockLbl to lockVal
+                }
+                snapshot.mode.isFastbootFamily || fastbootVars.isNotEmpty() ->
+                    "Max DL" to (maxDownloadSizeBytes?.let { formatByteSize(it) } ?: "-")
+                snapshot.mode.isMtkMode ->
+                    "Storage" to (storageLabel.ifBlank { "-" })
+                else ->
+                    "VID:PID" to (if (isAttached) "%04X:%04X".format(snapshot.vendorId, snapshot.productId) else "-")
+            }
+
+            LiquidGlassCard(overridePaddingDp = 14.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    DeviceGridCell(m1Label, m1Val, Modifier.weight(1f), m1Color)
+                    DeviceGridCell(m2Label, m2Val, Modifier.weight(1f), m2Color)
+                    DeviceGridCell(m3Label, m3Val, Modifier.weight(1.15f))
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     OutlinedButton(
                         onClick = onReadGetvarAll,
-                        enabled = !isRunning && (snapshot.mode == DeviceMode.FASTBOOT || snapshot.mode == DeviceMode.FASTBOOTD),
-                        shape = RoundedCornerShape(10.dp),
+                        enabled = !isRunning && isAttached,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = if (isAttached) 0.5f else 0.25f)),
                         modifier = Modifier
-                            .fillMaxWidth()
+                            .weight(1f)
                             .height(48.dp)
-                            .testTag("device_read_vars_button")
+                            .testTag("device_read_info_button")
                     ) {
                         Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Read Vars")
+                        Text("Read Info", maxLines = 1, fontWeight = FontWeight.SemiBold)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenRebootMenu,
+                        enabled = isAttached,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, sem.cardBorder),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("device_reboot_button")
+                    ) {
+                        Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Reboot", maxLines = 1, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

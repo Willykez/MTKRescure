@@ -85,8 +85,9 @@ import com.example.ui.theme.contrastForeground
 import com.example.ui.theme.mtkTextFieldColors
 import kotlinx.coroutines.launch
 
-private val READ_INFO_CHIPS: List<String> get() = ConsoleCommands.READ_INFO_CHIPS
-private val ACTION_CHIPS: List<String> get() = ConsoleCommands.ACTION_CHIPS
+import com.example.core.terminal.QuickSnippet
+import com.example.core.terminal.QuickSnippets
+import com.example.ui.components.QuickSnippetsRow
 
 /**
  * Pure console terminal view hosted inside [ConsoleScreen].
@@ -111,6 +112,9 @@ fun TerminalScreen(
     onRescanUsb: () -> Unit,
     onRebootCommand: (String) -> Unit,
     adbAwaitingAuthMessage: String? = null,
+    quickSnippets: List<QuickSnippet> = QuickSnippets.defaultStarters(),
+    onSaveSnippet: (QuickSnippet) -> Unit = {},
+    onDeleteSnippet: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val sem = LocalTelemetryColors.current
@@ -193,41 +197,7 @@ fun TerminalScreen(
             }
         }
 
-        // Horizontally scrollable quick command chips
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val activeReadChips = if (isAdbMode) ConsoleCommands.ADB_READ_CHIPS else READ_INFO_CHIPS
-            val activeActionChips = if (isAdbMode) ConsoleCommands.ADB_ACTION_CHIPS else ACTION_CHIPS
-            activeReadChips.forEach { cmd ->
-                QuickCmdChip(
-                    label = cmd,
-                    accent = sem.blue,
-                    enabled = !isRunning,
-                    onClick = { onExecuteCommand(cmd) }
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .width(1.dp)
-                    .height(22.dp)
-                    .background(sem.cardBorder)
-            )
-            activeActionChips.forEach { cmd ->
-                QuickCmdChip(
-                    label = cmd.trim(),
-                    accent = sem.okTeal,
-                    enabled = !isRunning,
-                    onClick = {
-                        if (cmd.endsWith(" ")) inputText = cmd else onExecuteCommand(cmd)
-                    }
-                )
-            }
-        }
+        // Quick Snippets bar now sits directly above the command input bar for thumb reachability.
 
         // High-contrast protected glass console surface (>= 4.5:1)
         Column(
@@ -399,6 +369,17 @@ fun TerminalScreen(
                 }
             }
         }
+
+        // Compact horizontally scrollable Custom Quick Snippets (+) row right above command input bar
+        QuickSnippetsRow(
+            snippets = quickSnippets,
+            deviceMode = snapshot.mode,
+            enabled = !isRunning,
+            onRunCommand = onExecuteCommand,
+            onCopyToInput = { cmd -> inputText = cmd },
+            onSaveSnippet = onSaveSnippet,
+            onDeleteSnippet = onDeleteSnippet
+        )
 
         // Composer + FILE pill + Send/Stop
         Row(

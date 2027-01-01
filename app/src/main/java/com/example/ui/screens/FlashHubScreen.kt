@@ -13,6 +13,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.example.core.adb.AdbSessionState
 import com.example.core.model.BootControlStatus
 import com.example.core.model.DeviceMode
 import com.example.core.model.OperationState
@@ -100,9 +101,18 @@ fun FlashHubScreen(
     onPushRootStockToAdb: (File) -> Unit = {},
     onBootRootPatchedTemp: (File) -> Unit = {},
     onFlashRootPatchedToActiveSlot: (String, File, String?) -> Unit = { _, _, _ -> },
+    onOpenRebootMenu: () -> Unit = {},
+    adbState: AdbSessionState = AdbSessionState.Disconnected,
+    sideloadPackageName: String? = null,
+    sideloadPackageSize: Long = 0L,
+    sideloadStatus: String? = null,
+    onPickSideloadZip: () -> Unit = {},
+    onClearSideloadZip: () -> Unit = {},
+    onStartSideload: () -> Unit = {},
+    onRebootToRecovery: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    var modeTab by rememberSaveable { mutableIntStateOf(0) } // 0=Single, 1=Scatter, 2=A/B, 3=ROM / GSI
+    var modeTab by rememberSaveable { mutableIntStateOf(0) } // 0=Single, 1=Scatter, 2=A/B, 3=ROM / GSI, 4=Sideload
     var showDaAuthSheet by remember { mutableStateOf(false) }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -116,7 +126,7 @@ fun FlashHubScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             LiquidSegmentedSwitch(
-                labels = listOf("Single", "Scatter", "A/B", "ROM / GSI"),
+                labels = listOf("Single", "Scatter", "A/B", "ROM / GSI", "Sideload"),
                 selectedIndex = modeTab,
                 onSelectIndex = { modeTab = it },
                 testTagPrefix = "flash_mode_tab",
@@ -148,6 +158,7 @@ fun FlashHubScreen(
                 onErasePartition = onErasePartition,
                 onReadGetvarAll = onReadGetvarAll,
                 onRebootCommand = onRebootCommand,
+                onOpenRebootMenu = onOpenRebootMenu,
                 onToggleAdvanced = onToggleAdvanced,
                 onCancel = onCancelOp,
                 onDismissStatus = onDismissStatus,
@@ -183,7 +194,7 @@ fun FlashHubScreen(
                 onDismissStatus = onDismissStatus,
                 modifier = Modifier.weight(1f)
             )
-            else -> RomGsiScreen(
+            3 -> RomGsiScreen(
                 state = romGsiState,
                 deviceMode = deviceMode,
                 operationState = operationState,
@@ -221,6 +232,20 @@ fun FlashHubScreen(
                 onPushRootStockToAdb = onPushRootStockToAdb,
                 onBootRootPatchedTemp = onBootRootPatchedTemp,
                 onFlashRootPatchedToActiveSlot = onFlashRootPatchedToActiveSlot,
+                modifier = Modifier.weight(1f)
+            )
+            else -> SideloadView(
+                deviceMode = deviceMode,
+                adbState = adbState,
+                operationState = operationState,
+                packageName = sideloadPackageName,
+                packageSizeBytes = sideloadPackageSize,
+                statusMessage = sideloadStatus,
+                onPickZip = onPickSideloadZip,
+                onClearZip = onClearSideloadZip,
+                onStartSideload = onStartSideload,
+                onRebootToRecovery = onRebootToRecovery,
+                onCancel = onCancelOp,
                 modifier = Modifier.weight(1f)
             )
         }

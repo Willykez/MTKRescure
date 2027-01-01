@@ -41,6 +41,8 @@ import com.example.core.model.OperationState
 import com.example.core.model.TerminalLine
 import com.example.core.usb.UsbDeviceSnapshot
 import com.example.ui.components.LiquidSegmentedSwitch
+import com.example.core.terminal.QuickSnippet
+import com.example.core.terminal.QuickSnippets
 import com.example.ui.theme.LOCKED_HORIZONTAL_GUTTER_DP
 import com.example.ui.theme.LocalTelemetryColors
 import kotlinx.coroutines.launch
@@ -81,6 +83,9 @@ fun ConsoleScreen(
     onDismissCrashReport: () -> Unit,
     onExportLogs: () -> Unit,
     onClearLogs: () -> Unit,
+    quickSnippets: List<QuickSnippet> = QuickSnippets.defaultStarters(),
+    onSaveSnippet: (QuickSnippet) -> Unit = {},
+    onDeleteSnippet: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val sem = LocalTelemetryColors.current
@@ -224,6 +229,9 @@ fun ConsoleScreen(
                 onRescanUsb = onRescanUsb,
                 onRebootCommand = onRebootCommand,
                 adbAwaitingAuthMessage = adbAwaitingAuthMessage,
+                quickSnippets = quickSnippets,
+                onSaveSnippet = onSaveSnippet,
+                onDeleteSnippet = onDeleteSnippet,
                 modifier = Modifier.weight(1f)
             )
         } else {

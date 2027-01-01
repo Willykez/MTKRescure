@@ -126,6 +126,7 @@ fun FastbootScreen(
     onErasePartition: (String) -> Unit,
     onReadGetvarAll: () -> Unit,
     onRebootCommand: (String) -> Unit,
+    onOpenRebootMenu: () -> Unit = {},
     onToggleAdvanced: (Boolean) -> Unit,
     onCancel: () -> Unit,
     onDismissStatus: () -> Unit,
@@ -139,7 +140,6 @@ fun FastbootScreen(
     val inFastboot = deviceMode == DeviceMode.FASTBOOT || deviceMode == DeviceMode.FASTBOOTD
 
     var showViewAllSheet by remember { mutableStateOf(false) }
-    var showRebootMenu by remember { mutableStateOf(false) }
 
     val resolvedTarget = state.resolvedPartition
     val targetIsProtected = FastbootEngine.isProtectedPartition(resolvedTarget)
@@ -323,11 +323,24 @@ fun FastbootScreen(
                         Text("View All", color = MaterialTheme.colorScheme.primary)
                     }
                 }
+                val dynamicOptions = remember(state.discoveredPartitions) {
+                    if (state.discoveredPartitions.isEmpty()) {
+                        SAFE_PARTITION_OPTIONS
+                    } else {
+                        state.discoveredPartitions.take(10).map { raw ->
+                            when {
+                                raw.endsWith("_a") -> PartitionOption(raw, raw.removeSuffix("_a"), "_a")
+                                raw.endsWith("_b") -> PartitionOption(raw, raw.removeSuffix("_b"), "_b")
+                                else -> PartitionOption(raw, raw, "")
+                            }
+                        }
+                    }
+                }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    SAFE_PARTITION_OPTIONS.forEach { opt ->
+                    dynamicOptions.forEach { opt ->
                         val selected = !state.useCustomPartition && resolvedTarget == opt.label
                         PartitionPillChip(
                             label = opt.label,
@@ -531,8 +544,8 @@ fun FastbootScreen(
                         Text("Boot Image", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     OutlinedButton(
-                        onClick = { showRebootMenu = true },
-                        enabled = !isRunning && inFastboot,
+                        onClick = onOpenRebootMenu,
+                        enabled = inFastboot,
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, sem.cardBorder),
                         modifier = Modifier
@@ -746,53 +759,6 @@ fun FastbootScreen(
                 Spacer(Modifier.height(14.dp))
             }
         }
-    }
-
-    if (showRebootMenu) {
-        AlertDialog(
-            onDismissRequest = { showRebootMenu = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-            titleContentColor = sem.textPrimary,
-            textContentColor = sem.textPrimary,
-            title = { Text("Reboot", style = MaterialTheme.typography.titleMedium) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(
-                        "System" to "reboot",
-                        "Bootloader" to "reboot-bootloader",
-                        "FastbootD" to "reboot-fastboot",
-                        "Recovery" to "reboot-recovery",
-                        "Power Off" to "powerdown"
-                    ).forEach { (label, wire) ->
-                        OutlinedButton(
-                            onClick = {
-                                showRebootMenu = false
-                                onRebootCommand(wire)
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(
-                                1.dp,
-                                if (wire == "powerdown") sem.danger.copy(alpha = 0.55f) else sem.cardBorder
-                            ),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = if (wire == "powerdown") sem.danger else sem.textPrimary
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .let { m -> if (wire == "reboot-fastboot") m.testTag("reboot_reboot_fastboot_chip") else m }
-                        ) {
-                            Text(label, fontWeight = FontWeight.Medium)
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showRebootMenu = false }) {
-                    Text("Close")
-                }
-            }
-        )
     }
 }
 

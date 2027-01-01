@@ -9,6 +9,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -122,6 +124,8 @@ fun TelemetryCard(
 fun ModeBadge(
     mode: DeviceMode,
     isConnected: Boolean,
+    deviceCount: Int = if (mode == DeviceMode.DISCONNECTED) 0 else 1,
+    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val sem = LocalTelemetryColors.current
@@ -134,7 +138,7 @@ fun ModeBadge(
         DeviceMode.QUALCOMM_EDL -> sem.warningContainer to sem.warning
         DeviceMode.ADB, DeviceMode.ADB_RECOVERY, DeviceMode.ADB_SIDELOAD -> sem.blueContainer to sem.blue
         DeviceMode.UNKNOWN_USB -> MaterialTheme.colorScheme.surfaceContainerHigh to MaterialTheme.colorScheme.onSurfaceVariant
-        DeviceMode.DISCONNECTED -> MaterialTheme.colorScheme.surfaceContainerHigh to MaterialTheme.colorScheme.onSurfaceVariant
+        DeviceMode.DISCONNECTED -> sem.dangerContainer to sem.danger
     }
     val allowMotion = tokens.state.motionLevel == MotionLevel.FULL
     val animBg by animateColorAsState(bg, animationSpec = tween(if (allowMotion) 220 else 0), label = "mode_bg")
@@ -153,8 +157,18 @@ fun ModeBadge(
         1f
     }
 
+    val pillLabel = com.example.core.model.ModeCapability.topBarPillLabel(mode, deviceCount)
+    val clickMod = if (onClick != null) {
+        Modifier
+            .minimumInteractiveComponentSize()
+            .clickable(onClick = onClick)
+    } else {
+        Modifier
+    }
+
     Row(
         modifier = modifier
+            .then(clickMod)
             .clip(RoundedCornerShape(50))
             .background(animBg)
             .border(1.dp, animFg.copy(alpha = 0.45f), RoundedCornerShape(50))
@@ -170,10 +184,12 @@ fun ModeBadge(
                 .background(animFg)
         )
         Text(
-            text = mode.label,
+            text = pillLabel,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
-            color = animFg
+            color = animFg,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
         )
     }
 }

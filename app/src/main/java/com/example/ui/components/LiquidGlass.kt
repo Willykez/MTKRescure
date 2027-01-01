@@ -648,3 +648,34 @@ fun LiquidGlassCard(
         )
     }
 }
+
+/**
+ * Skin-aware modal bottom sheet wrapper used by Device List, Reboot Menu, DA & Auth,
+ * and Quick Snippet sheets.
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+fun LiquidBottomSheet(
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    sheetState: androidx.compose.material3.SheetState = androidx.compose.material3.rememberModalBottomSheetState(
+        skipPartiallyExpanded = true
+    ),
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val tokens = LocalAppearanceTokens.current
+    val baseColor = if (tokens.isAmoled) {
+        Color(0xFF0A0F18)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    GlassBottomSheet(
+        onDismissRequest = onDismissRequest,
+        modifier = modifier,
+        sheetState = sheetState,
+        containerColor = baseColor,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        content = content
+    )
+}
+

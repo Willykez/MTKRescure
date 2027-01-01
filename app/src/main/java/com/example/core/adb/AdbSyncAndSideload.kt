@@ -1,5 +1,7 @@
 package com.example.core.adb
 
+import android.content.ContentResolver
+import android.net.Uri
 import android.os.StatFs
 import com.example.core.model.CancellationToken
 import com.example.core.state.JobForegroundRegistry
@@ -24,6 +26,213 @@ private const val SYNC_DONE = "DONE"
 private const val SYNC_FAIL = "FAIL"
 private const val SYNC_QUIT = "QUIT"
 private const val FREE_SPACE_RESERVE_BYTES = 32L * 1024L * 1024L
+
+/**
+ * Checks whether the first 4 bytes at offset 0 match a ZIP local header (`PK\x03\x04`)
+ * or empty archive EOCD (`PK\x05\x06`). Uses positional reads so the channel cursor is untouched.
+ */
+fun hasValidZipMagic(channel: FileChannel): Boolean {
+    val magic = ByteArray(4)
+    val bb = ByteBuffer.wrap(magic)
+    var readTotal = 0
+    while (readTotal < 4) {
+        val r = channel.read(bb, readTotal.toLong())
+        if (r <= 0) return false
+        readTotal += r
+    }
+    val b0 = magic[0].toInt() and 0xFF
+    val b1 = magic[1].toInt() and 0xFF
+    val b2 = magic[2].toInt() and 0xFF
+    val b3 = magic[3].toInt() and 0xFF
+    return b0 == 0x50 && b1 == 0x4B && ((b2 == 0x03 && b3 == 0x04) || (b2 == 0x05 && b3 == 0x06))
+}
+
+/**
+ * Pure, testable `sideload-host:<totalSize>:<blockSize>` streaming engine operating directly on
+ * [AdbWireTransport] + [FileChannel] with zero full-file RAM buffering, positional short-read
+ * looping, non-sequential 8-digit block indexing, `DONEDONE` / `FAILFAIL` / `FAIL...` handling,
+ * cancellation between chunks, and clean `A_CLSE` teardown.
+ */
+fun executeSideloadChannel(
+    transport: AdbWireTransport,
+    localId: Int,
+    maxWriteChunk: Int,
+    channel: FileChannel,
+    totalSize: Long,
+    displayName: String,
+    blockSize: Int = AdbProtocol.MAX_WRTE_CHUNK,
+    token: CancellationToken,
+    reportForeground: Boolean = true,
+    onProgress: (TransferProgressSnapshot) -> Unit = {},
+    onMilestone: (String) -> Unit = {}
+): Result<String> {
+    if (totalSize <= 0L) {
+        return Result.failure(IOException("Sideload package is empty (0 bytes): $displayName"))
+    }
+    val safeBlock = blockSize.coerceIn(4096, AdbProtocol.MAX_WRTE_CHUNK)
+    val service = "sideload-host:$totalSize:$safeBlock\u0000".toByteArray(Charsets.UTF_8)
+    transport.writePacket(AdbProtocol.A_OPEN, localId, 0, service)
+
+    val openDeadline = System.currentTimeMillis() + 10_000L
+    var remoteId = 0
+    while (System.currentTimeMillis() < openDeadline) {
+        token.throwIfCancelled("Sideload cancelled")
+        val pkt = transport.readPacket(token, timeoutMs = 2_000, allowTimeout = true) ?: continue
+        if (pkt.arg1 != localId) continue
+        when (pkt.command) {
+            AdbProtocol.A_OKAY -> {
+                remoteId = pkt.arg0
+                break
+            }
+            AdbProtocol.A_CLSE -> return Result.failure(IOException("Target refused sideload-host stream."))
+        }
+    }
+    if (remoteId == 0) {
+        return Result.failure(IOException("Timed out waiting for sideload-host OKAY."))
+    }
+
+    val tracker = TransferProgressTracker(totalBytes = totalSize, phase = "Sideload")
+    val jobId = "adb_sideload_${displayName}_${System.nanoTime()}"
+    val jobTitle = "ADB Sideload: $displayName"
+    val hooks = JobForegroundRegistry.current
+    if (reportForeground) {
+        hooks.onJobStarted(jobId, jobTitle, "Streaming blocks…", isUsbJob = true, onCancel = { token.cancel() })
+    }
+    onMilestone("Sideload started: $displayName (${totalSize / (1024L * 1024L)} MB, block ${safeBlock / 1024} KiB)")
+
+    var sentBytes = 0L
+    var lastMilestoneQuarter = 0
+    val cmdBuf = ByteArray(8)
+    val readBuf = ByteArray(safeBlock)
+    val pending = ByteArrayOutputStream()
+
+    return try {
+        while (true) {
+            token.throwIfCancelled("Sideload cancelled")
+            while (pending.size() < 8) {
+                val pkt = transport.readPacket(token, timeoutMs = 2_000, allowTimeout = true) ?: continue
+                if (pkt.arg1 != localId && pkt.command != AdbProtocol.A_CLSE) continue
+                when (pkt.command) {
+                    AdbProtocol.A_WRTE -> {
+                        transport.writePacket(AdbProtocol.A_OKAY, localId, remoteId, ByteArray(0))
+                        pending.write(pkt.data)
+                    }
+                    AdbProtocol.A_CLSE -> {
+                        val msg = "Target closed sideload stream unexpectedly."
+                        if (reportForeground) hooks.onJobFinished(jobId, jobTitle, false, msg)
+                        onMilestone("FAIL $msg")
+                        return Result.failure(IOException(msg))
+                    }
+                }
+            }
+            val all = pending.toByteArray()
+            System.arraycopy(all, 0, cmdBuf, 0, 8)
+            pending.reset()
+            if (all.size > 8) pending.write(all, 8, all.size - 8)
+
+            val cmd = String(cmdBuf, Charsets.US_ASCII)
+            when {
+                cmd == "DONEDONE" -> {
+                    onProgress(tracker.update(totalSize))
+                    runCatching { transport.writePacket(AdbProtocol.A_CLSE, localId, remoteId, ByteArray(0)) }
+                    val doneMsg = "Sideload completed ($displayName)."
+                    if (reportForeground) hooks.onJobFinished(jobId, jobTitle, true, doneMsg)
+                    onMilestone("DONEDONE • $doneMsg")
+                    return Result.success(doneMsg)
+                }
+                cmd == "FAILFAIL" || cmd.startsWith("FAIL") -> {
+                    val trailing = if (pending.size() > 0) {
+                        String(pending.toByteArray(), Charsets.UTF_8).trim().trimEnd('\u0000')
+                    } else {
+                        ""
+                    }
+                    runCatching { transport.writePacket(AdbProtocol.A_CLSE, localId, remoteId, ByteArray(0)) }
+                    val detail = when {
+                        cmd == "FAILFAIL" && trailing.isNotBlank() -> trailing
+                        cmd == "FAILFAIL" -> "Target recovery rejected or aborted sideload (FAILFAIL)."
+                        else -> (cmd.removePrefix("FAIL") + trailing).trim().ifBlank { "Sideload failed ($cmd)." }
+                    }
+                    if (reportForeground) hooks.onJobFinished(jobId, jobTitle, false, detail)
+                    onMilestone("FAIL $detail")
+                    return Result.failure(IOException(detail))
+                }
+                else -> {
+                    val blockIdx = cmd.trim().toLongOrNull() ?: run {
+                        runCatching { transport.writePacket(AdbProtocol.A_CLSE, localId, remoteId, ByteArray(0)) }
+                        val msg = "Unknown sideload request: '$cmd'"
+                        if (reportForeground) hooks.onJobFinished(jobId, jobTitle, false, msg)
+                        onMilestone("FAIL $msg")
+                        return Result.failure(IOException(msg))
+                    }
+                    val offset = blockIdx * safeBlock.toLong()
+                    if (offset < 0L || offset >= totalSize) {
+                        runCatching { transport.writePacket(AdbProtocol.A_CLSE, localId, remoteId, ByteArray(0)) }
+                        val msg = "Out-of-range sideload block index: $blockIdx"
+                        if (reportForeground) hooks.onJobFinished(jobId, jobTitle, false, msg)
+                        onMilestone("FAIL $msg")
+                        return Result.failure(IOException(msg))
+                    }
+                    val want = minOf(safeBlock.toLong(), totalSize - offset).toInt()
+                    val bb = ByteBuffer.wrap(readBuf, 0, want)
+                    var readTotal = 0
+                    while (readTotal < want) {
+                        val r = channel.read(bb, offset + readTotal)
+                        if (r <= 0) break
+                        readTotal += r
+                    }
+                    if (readTotal <= 0) {
+                        runCatching { transport.writePacket(AdbProtocol.A_CLSE, localId, remoteId, ByteArray(0)) }
+                        val msg = "Short/empty read at offset $offset for sideload block $blockIdx."
+                        if (reportForeground) hooks.onJobFinished(jobId, jobTitle, false, msg)
+                        onMilestone("FAIL $msg")
+                        return Result.failure(IOException(msg))
+                    }
+                    writeStreamChunkWithTransport(
+                        transport = transport,
+                        localId = localId,
+                        remoteId = remoteId,
+                        data = readBuf,
+                        length = readTotal,
+                        maxChunk = maxWriteChunk,
+                        token = token
+                    )
+                    sentBytes = (sentBytes + readTotal).coerceAtMost(totalSize)
+                    val snap = tracker.update(sentBytes)
+                    val quarter = ((snap.fraction * 4f).toInt()).coerceIn(0, 4)
+                    if (quarter > lastMilestoneQuarter && quarter < 4) {
+                        lastMilestoneQuarter = quarter
+                        onMilestone("Sideload ${quarter * 25}%% • %.1f MB/s".format(snap.speedMBps))
+                    }
+                    if (reportForeground) {
+                        hooks.onJobProgress(
+                            jobId = jobId,
+                            title = jobTitle,
+                            detail = snap.phase,
+                            bytesDone = snap.bytesDone,
+                            totalBytes = snap.totalBytes,
+                            speedMBps = snap.speedMBps,
+                            etaSeconds = snap.etaSeconds
+                        )
+                    }
+                    onProgress(snap)
+                }
+            }
+        }
+        @Suppress("UNREACHABLE_CODE")
+        Result.failure(IOException("Sideload stream ended unexpectedly."))
+    } catch (ce: kotlinx.coroutines.CancellationException) {
+        runCatching { transport.writePacket(AdbProtocol.A_CLSE, localId, remoteId, ByteArray(0)) }
+        if (reportForeground) hooks.onJobCancelled(jobId, jobTitle, "Sideload cancelled.")
+        onMilestone("Sideload cancelled by user.")
+        throw ce
+    } catch (e: Exception) {
+        runCatching { transport.writePacket(AdbProtocol.A_CLSE, localId, remoteId, ByteArray(0)) }
+        val msg = e.message ?: "Sideload failed."
+        if (reportForeground) hooks.onJobFinished(jobId, jobTitle, false, msg)
+        onMilestone("FAIL $msg")
+        Result.failure(e)
+    }
+}
 
 /**
  * ADB `sync:` (LIST / STAT / SEND / RECV / QUIT) and `sideload-host` extensions on [AdbProtocol].
@@ -196,121 +405,91 @@ fun AdbProtocol.syncPullToStream(
 }
 
 /**
+ * Streams a SAF `content://` or `file://` `.zip` URI via `ContentResolver.openFileDescriptor`
+ * and [FileChannel] with zero full-file RAM buffering and `.zip` magic verification.
+ */
+fun AdbProtocol.sideloadUri(
+    contentResolver: ContentResolver,
+    uri: Uri,
+    displayName: String,
+    expectedSize: Long = -1L,
+    blockSize: Int = AdbProtocol.MAX_WRTE_CHUNK,
+    token: CancellationToken,
+    onProgress: (TransferProgressSnapshot) -> Unit = {},
+    onMilestone: (String) -> Unit = {}
+): Result<String> {
+    val transport = currentTransport()
+        ?: return Result.failure(IOException("ADB USB connection closed."))
+    val pfd = runCatching { contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
+        ?: return Result.failure(IOException("Unable to open selected package: $displayName"))
+
+    return pfd.use { descriptor ->
+        FileInputStream(descriptor.fileDescriptor).use { fis ->
+            val channel = fis.channel
+            val statSize = descriptor.statSize
+            val totalSize = when {
+                statSize > 0L -> statSize
+                expectedSize > 0L -> expectedSize
+                else -> runCatching { channel.size() }.getOrDefault(0L)
+            }
+            if (totalSize <= 0L) {
+                return@use Result.failure(IOException("Sideload package is empty or size unknown: $displayName"))
+            }
+            if (!hasValidZipMagic(channel)) {
+                return@use Result.failure(IOException("Selected file is not a valid .zip archive (bad PK magic): $displayName"))
+            }
+            executeSideloadChannel(
+                transport = transport,
+                localId = allocateLocalId(),
+                maxWriteChunk = currentWriteLimit(),
+                channel = channel,
+                totalSize = totalSize,
+                displayName = displayName,
+                blockSize = blockSize,
+                token = token,
+                onProgress = onProgress,
+                onMilestone = onMilestone
+            )
+        }
+    }
+}
+
+/**
  * Executes `sideload-host:<totalSize>:<blockSize>` streaming requested 8-digit blocks
- * via [FileChannel] until `"DONEDONE"` or `"FAILFAIL"`.
+ * from a local [File] via [FileChannel] until `"DONEDONE"` or `"FAIL"`.
  */
 fun AdbProtocol.sideload(
     file: File,
     blockSize: Int = AdbProtocol.MAX_WRTE_CHUNK,
     token: CancellationToken,
-    onProgress: (TransferProgressSnapshot) -> Unit = {}
+    onProgress: (TransferProgressSnapshot) -> Unit = {},
+    onMilestone: (String) -> Unit = {}
 ): Result<String> {
     if (!file.exists() || !file.canRead()) {
         return Result.failure(IOException("Sideload package is unreadable: ${file.name}"))
     }
+    val transport = currentTransport()
+        ?: return Result.failure(IOException("ADB USB connection closed."))
     val totalSize = file.length()
-    val safeBlock = blockSize.coerceIn(4096, AdbProtocol.MAX_WRTE_CHUNK)
-    val localId = allocateLocalId()
-    val service = "sideload-host:$totalSize:$safeBlock\u0000".toByteArray(Charsets.UTF_8)
-    sendPacketInternal(AdbProtocol.A_OPEN, localId, 0, service)
-    val remoteId = awaitOpenOkayInternal(localId, token)
-
-    val tracker = TransferProgressTracker(totalBytes = totalSize, phase = "Sideload")
-    val jobId = "adb_sideload_${file.name}_${System.nanoTime()}"
-    val jobTitle = "ADB Sideload: ${file.name}"
-    val hooks = JobForegroundRegistry.current
-    hooks.onJobStarted(jobId, jobTitle, "Streaming blocks…", isUsbJob = true, onCancel = { token.cancel() })
-
-    var sentBytes = 0L
-    val cmdBuf = ByteArray(8)
-    val readBuf = ByteArray(safeBlock)
-    val pending = ByteArrayOutputStream()
-
-    return try {
-        FileInputStream(file).channel.use<FileChannel, Result<String>> { channel ->
-            while (true) {
-                token.throwIfCancelled("Sideload cancelled")
-                while (pending.size() < 8) {
-                    val pkt = readPacketInternal(token, timeoutMs = 2_000, allowTimeout = true) ?: continue
-                    if (pkt.arg1 != localId && pkt.command != AdbProtocol.A_CLSE) continue
-                    when (pkt.command) {
-                        AdbProtocol.A_WRTE -> {
-                            sendPacketInternal(AdbProtocol.A_OKAY, localId, remoteId, ByteArray(0))
-                            pending.write(pkt.data)
-                        }
-                        AdbProtocol.A_CLSE -> {
-                            val msg = "Target closed sideload stream unexpectedly."
-                            hooks.onJobFinished(jobId, jobTitle, false, msg)
-                            return@use Result.failure(IOException(msg))
-                        }
-                    }
-                }
-                val all = pending.toByteArray()
-                System.arraycopy(all, 0, cmdBuf, 0, 8)
-                pending.reset()
-                if (all.size > 8) pending.write(all, 8, all.size - 8)
-
-                val cmd = String(cmdBuf, Charsets.US_ASCII)
-                when {
-                    cmd == "DONEDONE" -> {
-                        onProgress(tracker.update(totalSize))
-                        runCatching { sendPacketInternal(AdbProtocol.A_CLSE, localId, remoteId, ByteArray(0)) }
-                        val doneMsg = "Sideload completed (${file.name})."
-                        hooks.onJobFinished(jobId, jobTitle, true, doneMsg)
-                        return@use Result.success(doneMsg)
-                    }
-                    cmd == "FAILFAIL" -> {
-                        runCatching { sendPacketInternal(AdbProtocol.A_CLSE, localId, remoteId, ByteArray(0)) }
-                        val failMsg = "Target recovery rejected or aborted sideload (FAILFAIL)."
-                        hooks.onJobFinished(jobId, jobTitle, false, failMsg)
-                        return@use Result.failure(IOException(failMsg))
-                    }
-                    else -> {
-                        val blockIdx = cmd.trim().toLongOrNull() ?: run {
-                            val msg = "Unknown sideload request: '$cmd'"
-                            hooks.onJobFinished(jobId, jobTitle, false, msg)
-                            return@use Result.failure(IOException(msg))
-                        }
-                        val offset = blockIdx * safeBlock.toLong()
-                        if (offset < 0L || offset >= totalSize) {
-                            val msg = "Out-of-range sideload block index: $blockIdx"
-                            hooks.onJobFinished(jobId, jobTitle, false, msg)
-                            return@use Result.failure(IOException(msg))
-                        }
-                        channel.position(offset)
-                        val want = minOf(safeBlock.toLong(), totalSize - offset).toInt()
-                        val bb = ByteBuffer.wrap(readBuf, 0, want)
-                        var readTotal = 0
-                        while (readTotal < want) {
-                            val r = channel.read(bb)
-                            if (r <= 0) break
-                            readTotal += r
-                        }
-                        writeStreamChunkInternal(localId, remoteId, readBuf, readTotal, token)
-                        sentBytes = (sentBytes + readTotal).coerceAtMost(totalSize)
-                        val snap = tracker.update(sentBytes)
-                        hooks.onJobProgress(
-                            jobId = jobId,
-                            title = jobTitle,
-                            detail = snap.phase,
-                            bytesDone = snap.bytesDone,
-                            totalBytes = snap.totalBytes,
-                            speedMBps = snap.speedMBps,
-                            etaSeconds = snap.etaSeconds
-                        )
-                        onProgress(snap)
-                    }
-                }
-            }
-            @Suppress("UNREACHABLE_CODE")
-            Result.failure(IOException("Sideload stream ended unexpectedly."))
+    if (totalSize <= 0L) {
+        return Result.failure(IOException("Sideload package is empty (0 bytes): ${file.name}"))
+    }
+    return FileInputStream(file).channel.use { channel ->
+        if (!hasValidZipMagic(channel)) {
+            return@use Result.failure(IOException("Selected file is not a valid .zip archive (bad PK magic): ${file.name}"))
         }
-    } catch (ce: kotlinx.coroutines.CancellationException) {
-        hooks.onJobCancelled(jobId, jobTitle, "Sideload cancelled.")
-        throw ce
-    } catch (e: Exception) {
-        hooks.onJobFinished(jobId, jobTitle, false, e.message ?: "Sideload failed.")
-        Result.failure(e)
+        executeSideloadChannel(
+            transport = transport,
+            localId = allocateLocalId(),
+            maxWriteChunk = currentWriteLimit(),
+            channel = channel,
+            totalSize = totalSize,
+            displayName = file.name,
+            blockSize = blockSize,
+            token = token,
+            onProgress = onProgress,
+            onMilestone = onMilestone
+        )
     }
 }
 

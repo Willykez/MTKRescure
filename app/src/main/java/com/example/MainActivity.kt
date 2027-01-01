@@ -110,9 +110,11 @@ import com.example.ui.components.InAppFileBrowserSheet
 import com.example.ui.components.LocalBottomBarClearance
 import com.example.ui.components.LocalLiquidChromeBackdrop
 import com.example.ui.components.LocalLiquidGlassBackdrop
+import com.example.ui.components.DeviceListSheet
 import com.example.ui.components.ModeBadge
 import com.example.ui.components.PreFlashConfirmDialog
 import com.example.ui.components.ProtectedPartitionDialog
+import com.example.ui.components.RebootMenuSheet
 import com.example.ui.components.SafetyRescueSheet
 import com.example.ui.components.TextPreviewSheet
 import com.example.ui.components.SlaChallengeDialog
@@ -207,6 +209,10 @@ class MainActivity : ComponentActivity() {
 
     private val pickRomZipLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { viewModel.onRomZipPicked(it) }
+    }
+
+    private val pickSideloadZipLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { viewModel.onAdbSideloadUriPicked(it) }
     }
 
     private val exportDeviceVarsLauncher = registerForActivityResult(
@@ -348,6 +354,7 @@ class MainActivity : ComponentActivity() {
                     onPickRomVbmetaSaf = { pickRomVbmetaLauncher.launch(arrayOf("*/*")) },
                     onPickRomFolderSaf = { pickRomFolderLauncher.launch(null) },
                     onPickRomZipSaf = { pickRomZipLauncher.launch(arrayOf("application/zip", "*/*")) },
+                    onPickSideloadZipSaf = { pickSideloadZipLauncher.launch(arrayOf("application/zip", "*/*")) },
                     onExportDeviceVars = { exportDeviceVarsLauncher.launch("mtk_device_vars.txt") },
                     onPickTerminalSaf = { cb ->
                         pendingTerminalTokenCallback = cb
@@ -397,6 +404,7 @@ private fun MtkRescueApp(
     onPickRomVbmetaSaf: () -> Unit,
     onPickRomFolderSaf: () -> Unit,
     onPickRomZipSaf: () -> Unit,
+    onPickSideloadZipSaf: () -> Unit,
     onExportDeviceVars: () -> Unit,
     onPickTerminalSaf: ((String?) -> Unit) -> Unit,
     onRequestAllFilesAccess: () -> Unit,
@@ -417,11 +425,15 @@ private fun MtkRescueApp(
     var selectedTab by rememberSaveable { mutableStateOf(AppNavTab.DEVICE) }
     var showSettingsScreen by rememberSaveable { mutableStateOf(false) }
     var showSetupScreen by rememberSaveable { mutableStateOf(false) }
+    var showDeviceListSheet by remember { mutableStateOf(false) }
+    var showRebootSheet by remember { mutableStateOf(false) }
     var autoScrollLogs by rememberSaveable { mutableStateOf(true) }
     var insertedTerminalToken by remember { mutableStateOf<String?>(null) }
     var floatingNavHeightDp by remember { mutableStateOf(88.dp) }
 
     val snapshot by viewModel.usbSnapshot.collectAsStateWithLifecycle()
+    val allUsbDevices by viewModel.allUsbDevices.collectAsStateWithLifecycle()
+    val quickSnippets by viewModel.quickSnippets.collectAsStateWithLifecycle()
     val telemetry by viewModel.mtkTelemetry.collectAsStateWithLifecycle()
     val opState by viewModel.operationState.collectAsStateWithLifecycle()
     val attemptSummary by viewModel.attemptSummary.collectAsStateWithLifecycle()
@@ -465,6 +477,8 @@ private fun MtkRescueApp(
     val targetFilesStatus by viewModel.targetFilesStatus.collectAsStateWithLifecycle()
     val targetFilesProgress by viewModel.targetFilesProgress.collectAsStateWithLifecycle()
     val adbSideloadFile by viewModel.adbSideloadFile.collectAsStateWithLifecycle()
+    val adbDeviceInfo by viewModel.adbDeviceInfo.collectAsStateWithLifecycle()
+    val adbSideloadStatus by viewModel.adbSideloadStatus.collectAsStateWithLifecycle()
     val adbPreviewSource by viewModel.adbPreviewSource.collectAsStateWithLifecycle()
     val safetyRescueVisible by viewModel.safetyRescueVisible.collectAsStateWithLifecycle()
     val rootStockImage by viewModel.rootStockImage.collectAsStateWithLifecycle()
@@ -581,7 +595,19 @@ private fun MtkRescueApp(
                                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                                         modifier = Modifier.padding(end = 4.dp)
                                     ) {
-                                        ModeBadge(mode = snapshot.mode, isConnected = snapshot.isConnected)
+                                        ModeBadge(
+                                            mode = snapshot.mode,
+                                            isConnected = snapshot.isConnected,
+                                            deviceCount = allUsbDevices.size,
+                                            onClick = {
+                                                if (appearance.hapticsEnabled) {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                                viewModel.rescanUsb()
+                                                showDeviceListSheet = true
+                                            },
+                                            modifier = Modifier.testTag("top_bar_status_pill")
+                                        )
                                         IconButton(
                                             onClick = {
                                                 if (appearance.hapticsEnabled) {
@@ -637,7 +663,10 @@ private fun MtkRescueApp(
                                         onOpenTargetFiles = { viewModel.openTargetFiles() },
                                         fastbootVars = fastbootState.vars,
                                         maxDownloadSizeBytes = fastbootState.maxDownloadSizeBytes,
-                                        onReadGetvarAll = viewModel::readFastbootVars
+                                        onReadGetvarAll = viewModel::executeUnifiedReadInfo,
+                                        onOpenRebootMenu = { showRebootSheet = true },
+                                        adbState = adbState,
+                                        adbDeviceInfo = adbDeviceInfo
                                     )
                                     AppNavTab.FLASH -> FlashHubScreen(
                                         fastbootState = fastbootState,
@@ -753,7 +782,16 @@ private fun MtkRescueApp(
                                         onPickRootPatchedImage = { viewModel.openFileBrowser(FileBrowserTarget.ROOT_PATCHED_IMAGE) },
                                         onPushRootStockToAdb = { f -> viewModel.pushFileToRemote(f, "/sdcard/Download") },
                                         onBootRootPatchedTemp = viewModel::bootRootPatchedTemp,
-                                        onFlashRootPatchedToActiveSlot = viewModel::flashRootPatchedToActiveSlot
+                                        onFlashRootPatchedToActiveSlot = viewModel::flashRootPatchedToActiveSlot,
+                                        onOpenRebootMenu = { showRebootSheet = true },
+                                        adbState = adbState,
+                                        sideloadPackageName = adbSideloadFile?.name,
+                                        sideloadPackageSize = adbSideloadFile?.size ?: 0L,
+                                        sideloadStatus = adbSideloadStatus,
+                                        onPickSideloadZip = onPickSideloadZipSaf,
+                                        onClearSideloadZip = viewModel::clearAdbSideloadFile,
+                                        onStartSideload = { viewModel.startAdbSideload() },
+                                        onRebootToRecovery = viewModel::rebootToRecoveryForSideload
                                     )
                                     AppNavTab.CONSOLE -> ConsoleScreen(
                                         snapshot = snapshot,
@@ -785,7 +823,10 @@ private fun MtkRescueApp(
                                         unreadCrashReport = unreadCrashReport,
                                         onDismissCrashReport = viewModel::dismissCrashReport,
                                         onExportLogs = onExportLogs,
-                                        onClearLogs = viewModel::clearLogs
+                                        onClearLogs = viewModel::clearLogs,
+                                        quickSnippets = quickSnippets,
+                                        onSaveSnippet = viewModel::saveQuickSnippet,
+                                        onDeleteSnippet = viewModel::deleteQuickSnippet
                                     )
                                 }
                             }
@@ -1111,6 +1152,27 @@ private fun MtkRescueApp(
         com.example.ui.components.PartitionTableSheet(
             report = report,
             onDismiss = viewModel::dismissPartitionTableReport
+        )
+    }
+
+    if (showDeviceListSheet) {
+        DeviceListSheet(
+            devices = allUsbDevices,
+            activeDeviceName = snapshot.deviceName,
+            onSelectDevice = viewModel::selectUsbDevice,
+            onScan = viewModel::rescanUsb,
+            onDismiss = { showDeviceListSheet = false }
+        )
+    }
+
+    if (showRebootSheet) {
+        RebootMenuSheet(
+            deviceMode = snapshot.mode,
+            hasActiveDaSession = daStorageInfo != null,
+            isTransferActive = opState is OperationState.Running,
+            adbShellWired = snapshot.mode.isAdbFamily && viewModel.hasAttachedAdbDevice(),
+            onSelectTarget = viewModel::executeUnifiedReboot,
+            onDismiss = { showRebootSheet = false }
         )
     }
 }

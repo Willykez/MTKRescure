@@ -107,7 +107,7 @@ fun LiquidSegmentedSwitch(
             onSelected = onSelectIndex,
             backdrop = backdropState.layer,
             textStyle = MaterialTheme.typography.labelMedium.copy(
-                fontSize = 12.sp,
+                fontSize = if (labels.size >= 5) 10.5.sp else 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 letterSpacing = 0.sp
             ),

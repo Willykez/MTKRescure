@@ -7,7 +7,9 @@ import android.net.Uri
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
+import com.example.core.adb.AdbDeviceInfo
 import com.example.core.adb.sideload
+import com.example.core.adb.sideloadUri
 import com.example.core.fastboot.AvbPatcher
 import com.example.core.fastboot.FastbootCommandParser
 import com.example.core.fastboot.FastbootEngine
@@ -88,7 +90,13 @@ import com.example.core.storage.StorageManagerHelper
 import com.example.core.diagnostics.CrashGuard
 import com.example.core.diagnostics.CrashReportInfo
 import com.example.core.storage.TempCacheManager
+import com.example.core.fastboot.FastbootGetvarParser
+import com.example.core.model.ModeCapability
+import com.example.core.model.RebootTarget
 import com.example.core.terminal.ConsoleHistory
+import com.example.core.terminal.QuickSnippet
+import com.example.core.terminal.QuickSnippets
+import com.example.core.terminal.QuickSnippetsStore
 import com.example.core.adb.AdbKeyManager
 import com.example.core.adb.AdbProtocol
 import com.example.core.adb.AdbRemoteEntry
@@ -218,6 +226,7 @@ data class FastbootUiState(
     val useCustomPartition: Boolean = false,
     val vbmetaDisableVerityNote: Boolean = false,
     val vars: Map<String, String> = emptyMap(),
+    val discoveredPartitions: List<String> = emptyList(),
     val maxDownloadSizeBytes: Long? = null,
     val progress: TransferProgress? = null,
     val advancedUnlocked: Boolean = false,
@@ -266,6 +275,7 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
     private val fastbootEngine = FastbootEngine(usbTransport, logger)
 
     val usbSnapshot: StateFlow<UsbDeviceSnapshot> = usbTransport.snapshot
+    val allUsbDevices: StateFlow<List<UsbDeviceSnapshot>> = usbTransport.allDevices
     val logs: StateFlow<List<LogEntry>> = logger.entries
     val attemptLogs: StateFlow<List<LogEntry>> = logger.attemptEntries
     val attemptHistory: StateFlow<List<AttemptSummary>> = logger.attemptHistory
@@ -407,6 +417,10 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
     private val _terminalHistory = MutableStateFlow<List<String>>(consoleHistoryStore.load())
     val terminalHistory: StateFlow<List<String>> = _terminalHistory.asStateFlow()
 
+    private val quickSnippetsStore = QuickSnippetsStore(app.applicationContext)
+    private val _quickSnippets = MutableStateFlow<List<QuickSnippet>>(quickSnippetsStore.load())
+    val quickSnippets: StateFlow<List<QuickSnippet>> = _quickSnippets.asStateFlow()
+
     private val _unreadCrashReport = MutableStateFlow<CrashReportInfo?>(
         CrashGuard.getLatestUnreadReport(app.applicationContext)
     )
@@ -454,6 +468,12 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _adbSideloadFile = MutableStateFlow<PickedFile?>(null)
     val adbSideloadFile: StateFlow<PickedFile?> = _adbSideloadFile.asStateFlow()
+
+    private val _adbDeviceInfo = MutableStateFlow(AdbDeviceInfo())
+    val adbDeviceInfo: StateFlow<AdbDeviceInfo> = _adbDeviceInfo.asStateFlow()
+
+    private val _adbSideloadStatus = MutableStateFlow<String?>(null)
+    val adbSideloadStatus: StateFlow<String?> = _adbSideloadStatus.asStateFlow()
 
     private val _adbPreviewSource = MutableStateFlow<TextPreviewSource?>(null)
     val adbPreviewSource: StateFlow<TextPreviewSource?> = _adbPreviewSource.asStateFlow()
@@ -838,37 +858,106 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun startAdbSideload(fileOverride: File? = null) {
+    fun clearAdbSideloadFile() {
+        _adbSideloadFile.value = null
+        _adbSideloadStatus.value = null
+        _targetFilesProgress.value = null
+    }
+
+    fun onAdbSideloadUriPicked(uri: Uri) {
+        val picked = queryFileMeta(uri) ?: return
+        _adbSideloadFile.value = picked
+        _adbSideloadStatus.value = null
+        logger.info("ADB", "Selected sideload package: ${picked.name} (${formatByteSize(picked.size)})")
+    }
+
+    fun startAdbSideload(fileOverride: File? = null, uriOverride: PickedFile? = null) {
         val dev = usbTransport.findAttachedAdbDevice() ?: run {
-            _targetFilesStatus.value = "No ADB Sideload device attached."
+            val msg = "No ADB Sideload device attached."
+            _targetFilesStatus.value = msg
+            _adbSideloadStatus.value = msg
             return
         }
-        val file = fileOverride ?: _adbSideloadFile.value?.uri?.path?.let { File(it) } ?: run {
-            _targetFilesStatus.value = "Select a local .zip file with All Files Access first."
+        val selectedPicked = uriOverride ?: _adbSideloadFile.value
+        val displayName = fileOverride?.name ?: selectedPicked?.name
+        if (fileOverride == null && selectedPicked == null) {
+            val msg = "Select a .zip package first."
+            _targetFilesStatus.value = msg
+            _adbSideloadStatus.value = msg
             return
         }
         if (activeJob?.isActive == true) return
         _targetFilesLoading.value = true
         _targetFilesProgress.value = null
-        _targetFilesStatus.value = "Sideloading ${file.name}…"
+        val startMsg = "Sideloading ${displayName.orEmpty()}…"
+        _targetFilesStatus.value = startMsg
+        _adbSideloadStatus.value = startMsg
         val token = CancellationToken()
         activeToken = token
+        _operationState.value = OperationState.Running(
+            stage = "ADB_SIDELOAD",
+            label = "Sideload: ${displayName.orEmpty()}",
+            progress = 0f,
+            detail = "Streaming blocks…"
+        )
         activeJob = vmScope.launch {
+            val onProg: (TransferProgressSnapshot) -> Unit = { snap ->
+                _targetFilesProgress.value = snap
+                _operationState.value = OperationState.Running(
+                    stage = "ADB_SIDELOAD",
+                    label = "Sideload: ${displayName.orEmpty()}",
+                    progress = snap.fraction,
+                    detail = "${formatByteSize(snap.bytesDone)} / ${formatByteSize(snap.totalBytes)} · %.1f MB/s".format(snap.speedMBps)
+                )
+            }
+            val onMilestone: (String) -> Unit = { line ->
+                logger.info("SIDELOAD", line)
+                val kind = when {
+                    line.startsWith("FAIL") -> TerminalLineKind.FAIL
+                    line.startsWith("DONEDONE") -> TerminalLineKind.OKAY
+                    else -> TerminalLineKind.INFO
+                }
+                appendTerminal(kind, line)
+            }
             try {
                 adbProtocol.withSession(dev, token) { adb ->
-                    adb.sideload(file, token = token) { _targetFilesProgress.value = it }.getOrThrow()
+                    val res = if (fileOverride != null) {
+                        adb.sideload(
+                            file = fileOverride,
+                            token = token,
+                            onProgress = onProg,
+                            onMilestone = onMilestone
+                        )
+                    } else {
+                        val picked = selectedPicked!!
+                        adb.sideloadUri(
+                            contentResolver = getApplication<Application>().contentResolver,
+                            uri = picked.uri,
+                            displayName = picked.name,
+                            expectedSize = picked.size,
+                            token = token,
+                            onProgress = onProg,
+                            onMilestone = onMilestone
+                        )
+                    }
+                    res.getOrThrow()
                 }.fold(
                     onSuccess = { msg ->
                         _targetFilesStatus.value = msg
-                        appendTerminal(TerminalLineKind.OKAY, msg)
+                        _adbSideloadStatus.value = msg
+                        _operationState.value = OperationState.Idle
                     },
                     onFailure = { err ->
-                        _targetFilesStatus.value = "Sideload failed: ${err.message}"
-                        appendTerminal(TerminalLineKind.FAIL, "Sideload failed: ${err.message}")
+                        val msg = err.message ?: "Sideload failed."
+                        _targetFilesStatus.value = "Sideload failed: $msg"
+                        _adbSideloadStatus.value = "Sideload failed: $msg"
+                        _operationState.value = OperationState.Idle
                     }
                 )
             } catch (_: CancellationException) {
                 _targetFilesStatus.value = "Sideload cancelled."
+                _adbSideloadStatus.value = "Sideload cancelled."
+                _operationState.value = OperationState.Idle
             } finally {
                 _targetFilesLoading.value = false
                 _targetFilesProgress.value = null
@@ -948,6 +1037,10 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
         }
         when (sub) {
             "shell" -> {
+                if (mode == DeviceMode.ADB_SIDELOAD) {
+                    appendTerminal(TerminalLineKind.WARN, "Unavailable in Sideload")
+                    return
+                }
                 val cmdStr = rest.removePrefix("shell").trim()
                 if (cmdStr.isEmpty()) {
                     appendTerminal(TerminalLineKind.WARN, "Usage: adb shell <command>")
@@ -975,10 +1068,18 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             "ls" -> {
+                if (mode == DeviceMode.ADB_SIDELOAD) {
+                    appendTerminal(TerminalLineKind.WARN, "Unavailable in Sideload")
+                    return
+                }
                 val remote = parts.getOrNull(1) ?: "/sdcard"
                 openTargetFiles(remote)
             }
             "pull" -> {
+                if (mode == DeviceMode.ADB_SIDELOAD) {
+                    appendTerminal(TerminalLineKind.WARN, "Unavailable in Sideload")
+                    return
+                }
                 val remote = parts.getOrNull(1)
                 if (remote.isNullOrBlank()) {
                     appendTerminal(TerminalLineKind.WARN, "Usage: adb pull <remotePath>")
@@ -987,6 +1088,10 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
                 pullRemoteEntry(AdbRemoteEntry(remote.substringAfterLast('/'), remote, 0, 0L, 0L))
             }
             "push" -> {
+                if (mode == DeviceMode.ADB_SIDELOAD) {
+                    appendTerminal(TerminalLineKind.WARN, "Unavailable in Sideload")
+                    return
+                }
                 val localRef = parts.getOrNull(1)
                 val remoteDir = parts.getOrNull(2) ?: "/sdcard/Download"
                 val picked = localRef?.let { resolveTerminalFileRef(it) }
@@ -999,13 +1104,13 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
             }
             "sideload" -> {
                 val localRef = parts.getOrNull(1)
-                val picked = localRef?.let { resolveTerminalFileRef(it) }
-                val localFile = picked?.uri?.path?.let { File(it) }
-                if (localFile == null || !localFile.exists()) {
-                    appendTerminal(TerminalLineKind.FAIL, "Attach a local .zip via FILE first (or use Target Files -> Sideload).")
+                val picked = localRef?.let { resolveTerminalFileRef(it) } ?: _adbSideloadFile.value
+                if (picked == null) {
+                    appendTerminal(TerminalLineKind.FAIL, "Attach or pick a .zip package in Flash → Sideload first.")
                     return
                 }
-                startAdbSideload(localFile)
+                val localFile = picked.uri.path?.let { File(it) }?.takeIf { picked.uri.scheme == "file" && it.exists() }
+                startAdbSideload(fileOverride = localFile, uriOverride = picked)
             }
             "reboot" -> {
                 val target = parts.getOrNull(1).orEmpty()
@@ -1018,6 +1123,27 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
                         }.fold(
                             onSuccess = { appendTerminal(TerminalLineKind.OKAY, "adb reboot $target sent.") },
                             onFailure = { appendTerminal(TerminalLineKind.FAIL, "adb reboot failed: ${it.message}") }
+                        )
+                    } finally {
+                        activeToken = null
+                        activeJob = null
+                    }
+                }
+            }
+            "poweroff" -> {
+                if (mode == DeviceMode.ADB_SIDELOAD) {
+                    appendTerminal(TerminalLineKind.WARN, "Not in Sideload")
+                    return
+                }
+                val token = CancellationToken()
+                activeToken = token
+                activeJob = vmScope.launch {
+                    try {
+                        adbProtocol.withSession(dev, token) { adb ->
+                            adb.powerOff(token)
+                        }.fold(
+                            onSuccess = { appendTerminal(TerminalLineKind.OKAY, "Power off command sent (shell:reboot -p).") },
+                            onFailure = { appendTerminal(TerminalLineKind.FAIL, "Power off failed: ${it.message}") }
                         )
                     } finally {
                         activeToken = null
@@ -2478,13 +2604,198 @@ class MtkRescueViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun updateFastbootVars(vars: Map<String, String>) {
-        val maxDl = vars["max-download-size"]?.let { parseFlexibleLong(it) }
+        val parsed = FastbootGetvarParser.fromMap(vars)
         _fastbootState.update {
-            it.copy(vars = vars, maxDownloadSizeBytes = maxDl)
+            it.copy(
+                vars = parsed.vars,
+                discoveredPartitions = parsed.discoveredPartitions,
+                maxDownloadSizeBytes = parsed.maxDownloadSizeBytes
+            )
         }
-        if (vars.isNotEmpty()) {
-            _bootControlState.value = fastbootEngine.buildBootControlFromVars(vars, logger.nowTimeText())
+        if (parsed.vars.isNotEmpty()) {
+            _bootControlState.value = fastbootEngine.buildBootControlFromVars(parsed.vars, logger.nowTimeText())
+            if (parsed.vars.containsKey("is-userspace")) {
+                usbTransport.updateFastbootUserspace(parsed.isUserspace)
+            }
         }
+    }
+
+    /**
+     * Switches to and opens the requested USB device from the top-bar Device Sheet,
+     * requesting permission if needed.
+     */
+    fun selectUsbDevice(deviceName: String) {
+        launchUsbJob(stage = "DEVICE_SWITCH", label = "Connect USB Device") { token ->
+            when (val res = usbTransport.selectAndOpenDevice(deviceName, cancellationToken = token)) {
+                is UsbTransport.UsbOpenResult.Opened -> {
+                    val mode = res.snapshot.mode
+                    recordSuccess(
+                        stage = "DEVICE_SWITCH",
+                        title = "Connected",
+                        message = "${ModeCapability.shortModeName(mode)} (${res.snapshot.vendorId.toHex16()}:${res.snapshot.productId.toHex16()})"
+                    )
+                }
+                is UsbTransport.UsbOpenResult.Failed -> handleMtkError(res.error)
+            }
+        }
+    }
+
+    /**
+     * Mode-aware unified Read Info entry point for the Device screen.
+     */
+    fun executeUnifiedReadInfo() {
+        val mode = usbSnapshot.value.mode
+        when {
+            mode.isFastbootFamily -> readFastbootVars()
+            mode.isMtkMode -> {
+                if (_daStorageInfo.value != null) {
+                    queryActiveDaInfo()
+                } else {
+                    connectAndHandshake()
+                }
+            }
+            mode.isAdbFamily -> {
+                val dev = usbTransport.findAttachedAdbDevice()
+                if (dev == null) {
+                    logger.warn("ADB", "No ADB device attached.")
+                    return
+                }
+                if (mode == DeviceMode.ADB_SIDELOAD) {
+                    val msg = "Sideload active — shell disabled. Ready for .zip streaming."
+                    _adbDeviceInfo.value = AdbDeviceInfo(banner = "sideload::")
+                    logger.info("ADB", msg)
+                    appendTerminal(TerminalLineKind.INFO, msg)
+                    return
+                }
+                if (activeJob?.isActive == true) {
+                    logger.warn("ADB", "Busy — cancel active operation first.")
+                    return
+                }
+                val token = CancellationToken()
+                activeToken = token
+                activeJob = vmScope.launch {
+                    try {
+                        adbProtocol.withSession(dev, token) { adb ->
+                            val banner = (adb.state.value as? AdbSessionState.Connected)?.banner.orEmpty()
+                            val connectedMode = (adb.state.value as? AdbSessionState.Connected)?.mode
+                            if (connectedMode == DeviceMode.ADB_SIDELOAD) {
+                                _adbDeviceInfo.value = AdbDeviceInfo(banner = banner)
+                                "SIDELOAD_BANNER:$banner"
+                            } else {
+                                val raw = adb.shell(AdbDeviceInfo.READ_INFO_SHELL_CMD, token)
+                                val info = AdbDeviceInfo.parseGetpropSnapshot(raw, banner)
+                                _adbDeviceInfo.value = info
+                                raw.ifBlank { banner }
+                            }
+                        }.fold(
+                            onSuccess = { snapshot ->
+                                if (snapshot.startsWith("SIDELOAD_BANNER:")) {
+                                    val msg = "Sideload mode (${snapshot.removePrefix("SIDELOAD_BANNER:")}) — shell unavailable."
+                                    logger.info("ADB", msg)
+                                    appendTerminal(TerminalLineKind.INFO, msg)
+                                } else {
+                                    logger.info("ADB", "Read Info snapshot:\n$snapshot")
+                                    appendTerminal(TerminalLineKind.OKAY, "ADB Read Info:\n$snapshot")
+                                }
+                            },
+                            onFailure = { err ->
+                                logger.error("ADB", "Read Info failed: ${err.message}")
+                                appendTerminal(TerminalLineKind.FAIL, "ADB Read Info failed: ${err.message}")
+                            }
+                        )
+                    } finally {
+                        activeToken = null
+                        activeJob = null
+                    }
+                }
+            }
+            else -> {
+                rescanUsb()
+                logger.info("USB", "No supported device attached for Read Info.")
+            }
+        }
+    }
+
+    /**
+     * Mode-aware unified 5-target Reboot entry point powered by [ModeCapability].
+     */
+    fun executeUnifiedReboot(target: RebootTarget) {
+        val mode = usbSnapshot.value.mode
+        val hasDa = _daStorageInfo.value != null
+        val adbDev = usbTransport.findAttachedAdbDevice()
+        val adbWired = mode.isAdbFamily && adbDev != null
+        val spec = ModeCapability.evaluateRebootTargets(
+            mode = mode,
+            hasActiveDaSession = hasDa,
+            adbShellWired = adbWired
+        ).firstOrNull { it.target == target } ?: return
+
+        if (!spec.supported) {
+            logger.warn("REBOOT", "${spec.label} unavailable in ${ModeCapability.shortModeName(mode)}: ${spec.disabledTag}")
+            return
+        }
+
+        when {
+            mode.isFastbootFamily -> rebootFastboot(spec.wireCommand)
+            mode.isMtkMode -> {
+                val isReboot = target == RebootTarget.SYSTEM
+                val session = activeDaSession
+                launchUsbJob(stage = "DA_REBOOT", label = spec.label, closeOnSuccess = true) { token ->
+                    if (!ensureConnected(token, "DA_REBOOT")) return@launchUsbJob
+                    when (val res = session.rebootOrShutdown(reboot = isReboot, token = token)) {
+                        is MtkResult.Ok -> recordSuccess(
+                            stage = "DA_REBOOT",
+                            title = spec.label,
+                            message = if (isReboot) "DA reboot sent." else "DA power off sent."
+                        )
+                        is MtkResult.Err -> handleMtkError(res.error)
+                    }
+                }
+            }
+            mode.isAdbFamily -> {
+                if (spec.wireCommand == "shell_poweroff") {
+                    executeTerminalCommand("adb poweroff")
+                } else {
+                    val cmd = if (spec.wireCommand.isBlank()) "adb reboot" else "adb reboot ${spec.wireCommand}"
+                    executeTerminalCommand(cmd)
+                }
+            }
+        }
+    }
+
+    fun hasAttachedAdbDevice(): Boolean = usbTransport.findAttachedAdbDevice() != null
+
+    fun rebootToRecoveryForSideload() {
+        val mode = usbSnapshot.value.mode
+        when {
+            mode.isFastbootFamily -> rebootFastboot("reboot-recovery")
+            mode == DeviceMode.ADB || mode == DeviceMode.ADB_RECOVERY -> executeTerminalCommand("adb reboot recovery")
+            else -> logger.warn("SIDELOAD", "Reboot to Recovery requires ADB or Fastboot connection.")
+        }
+    }
+
+    fun saveQuickSnippet(snippet: QuickSnippet) {
+        val current = _quickSnippets.value
+        val existingIdx = current.indexOfFirst { it.id == snippet.id }
+        val updated = if (existingIdx >= 0) {
+            current.toMutableList().apply { this[existingIdx] = snippet }
+        } else {
+            current + snippet
+        }
+        _quickSnippets.value = updated
+        quickSnippetsStore.save(updated)
+    }
+
+    fun deleteQuickSnippet(id: String) {
+        val updated = _quickSnippets.value.filterNot { it.id == id }
+        _quickSnippets.value = updated
+        quickSnippetsStore.save(updated)
+    }
+
+    fun resetQuickSnippets() {
+        val defaults = QuickSnippets.defaultStarters()
+        _quickSnippets.value = defaults
+        quickSnippetsStore.save(defaults)
     }
 
     // --- Scatter Tool Actions ---

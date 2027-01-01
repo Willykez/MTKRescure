@@ -6,12 +6,9 @@ import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
-import android.os.StatFs
 import com.example.core.log.EventLogger
 import com.example.core.model.CancellationToken
 import com.example.core.model.DeviceMode
-import com.example.core.transfer.TransferProgressSnapshot
-import com.example.core.transfer.TransferProgressTracker
 import com.example.core.usb.DeviceDetector
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -21,20 +18,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
-import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.io.IOException
-import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.channels.FileChannel
 import java.util.concurrent.atomic.AtomicInteger
 
 sealed interface AdbSessionState {
     data object Disconnected : AdbSessionState
     data object Connecting : AdbSessionState
-    data class AwaitingAuth(val message: String = "Tap 'Allow USB debugging' on the target device") : AdbSessionState
+    data class AwaitingAuth(val message: String = "Approve on device") : AdbSessionState
     data class Connected(
         val mode: DeviceMode,
         val banner: String,
@@ -55,9 +47,72 @@ data class AdbRemoteEntry(
 }
 
 /**
+ * Concise read-only device properties queried via a single `adb shell` call in `ADB`/`ADB_RECOVERY`.
+ */
+data class AdbDeviceInfo(
+    val model: String = "",
+    val androidVersion: String = "",
+    val sdkInt: String = "",
+    val slotSuffix: String = "",
+    val verifiedBootState: String = "",
+    val flashLocked: String = "",
+    val banner: String = ""
+) {
+    val hasAnyValue: Boolean
+        get() = model.isNotBlank() || androidVersion.isNotBlank() || sdkInt.isNotBlank() ||
+            slotSuffix.isNotBlank() || verifiedBootState.isNotBlank() || flashLocked.isNotBlank()
+
+    companion object {
+        const val READ_INFO_SHELL_CMD =
+            "for p in ro.product.model ro.build.version.release ro.build.version.sdk ro.boot.slot_suffix ro.boot.verifiedbootstate ro.boot.flash.locked; do echo \"\$p=\$(getprop \$p)\"; done"
+
+        fun parseGetpropSnapshot(raw: String, banner: String = ""): AdbDeviceInfo {
+            val map = mutableMapOf<String, String>()
+            raw.lineSequence().forEach { line ->
+                val idx = line.indexOf('=')
+                if (idx > 0) {
+                    val k = line.substring(0, idx).trim()
+                    val v = line.substring(idx + 1).trim()
+                    if (k.isNotEmpty() && v.isNotEmpty()) map[k] = v
+                }
+            }
+            return AdbDeviceInfo(
+                model = map["ro.product.model"].orEmpty(),
+                androidVersion = map["ro.build.version.release"].orEmpty(),
+                sdkInt = map["ro.build.version.sdk"].orEmpty(),
+                slotSuffix = map["ro.boot.slot_suffix"].orEmpty(),
+                verifiedBootState = map["ro.boot.verifiedbootstate"].orEmpty(),
+                flashLocked = map["ro.boot.flash.locked"].orEmpty(),
+                banner = banner
+            )
+        }
+    }
+}
+
+/**
+ * Decoded 24-byte little-endian ADB packet header.
+ */
+data class DecodedAdbHeader(
+    val command: Int,
+    val arg0: Int,
+    val arg1: Int,
+    val dataLength: Int,
+    val dataChecksum: Int,
+    val magic: Int
+)
+
+/**
+ * Wire-level ADB packet transport abstraction (USB Host in production, loopback/fake in unit tests).
+ */
+interface AdbWireTransport {
+    fun writePacket(command: Int, arg0: Int, arg1: Int, payload: ByteArray, len: Int = payload.size)
+    fun readPacket(token: CancellationToken, timeoutMs: Int, allowTimeout: Boolean): AdbProtocol.AdbPacket?
+}
+
+/**
  * Pure-Kotlin USB ADB protocol engine (24-byte LE framing, unsigned byte-sum checksum,
- * ZLP termination, RSA-2048 SHA-1 DigestInfo auth, multiplexed streams with OKAY flow control,
- * sync LIST/STAT/SEND/RECV/QUIT, shell, reboot, and sideload-host).
+ * ZLP termination, RSA-2048 raw PKCS#1 v1.5 SHA-1 DigestInfo auth, multiplexed streams with
+ * OKAY flow control, sync LIST/STAT/SEND/RECV/QUIT, shell, reboot, and sideload-host).
  */
 class AdbProtocol(
     private val usbManager: () -> UsbManager?,
@@ -66,6 +121,7 @@ class AdbProtocol(
     private val onModeUpdated: (DeviceMode, Boolean) -> Unit = { _, _ -> }
 ) {
     companion object {
+        const val A_SYNC = 0x434E5953
         const val A_CNXN = 0x4E584E43
         const val A_AUTH = 0x48545541
         const val A_OPEN = 0x4E45504F
@@ -82,25 +138,16 @@ class AdbProtocol(
         const val AUTH_SIGNATURE = 2
         const val AUTH_RSAPUBLICKEY = 3
 
-        private const val SYNC_LIST = "LIST"
-        private const val SYNC_DENT = "DENT"
-        private const val SYNC_STAT = "STAT"
-        private const val SYNC_SEND = "SEND"
-        private const val SYNC_RECV = "RECV"
-        private const val SYNC_DATA = "DATA"
-        private const val SYNC_DONE = "DONE"
-        private const val SYNC_OKAY = "OKAY"
-        private const val SYNC_FAIL = "FAIL"
-        private const val SYNC_QUIT = "QUIT"
-
         private const val DEFAULT_IO_TIMEOUT_MS = 5_000
-        private const val AUTH_WAIT_TIMEOUT_MS = 35_000
-        private const val FREE_SPACE_RESERVE_BYTES = 32L * 1024L * 1024L
+        private const val AUTH_WAIT_TIMEOUT_MS = 45_000
 
-        fun checksumUnsigned(data: ByteArray, offset: Int = 0, length: Int = data.size): Int {
+        /**
+         * Unsigned 32-bit byte-sum checksum required by AOSP ADB framing (NOT CRC-32 polynomial).
+         */
+        fun checksumUnsigned(data: ByteArray, offset: Int = 0, length: Int = data.size - offset): Int {
             var sum = 0L
             val end = (offset + length).coerceAtMost(data.size)
-            for (i in offset until end) {
+            for (i in offset.coerceAtLeast(0) until end) {
                 sum = (sum + (data[i].toInt() and 0xFF)) and 0xFFFFFFFFL
             }
             return sum.toInt()
@@ -117,18 +164,112 @@ class AdbProtocol(
             return buf.array()
         }
 
+        /**
+         * Decodes and validates a 24-byte little-endian ADB header (checks `magic == command xor -1`
+         * and payload length bounds).
+         */
+        fun decodeHeader(hdr: ByteArray): DecodedAdbHeader {
+            if (hdr.size != HEADER_BYTES) {
+                throw IOException("Invalid ADB header size: ${hdr.size} (expected $HEADER_BYTES)")
+            }
+            val bb = ByteBuffer.wrap(hdr).order(ByteOrder.LITTLE_ENDIAN)
+            val cmd = bb.int
+            val arg0 = bb.int
+            val arg1 = bb.int
+            val dataLen = bb.int
+            val dataCheck = bb.int
+            val magic = bb.int
+            if (magic != (cmd xor -1)) throw IOException("ADB header magic mismatch.")
+            if (dataLen < 0 || dataLen > HOST_MAX_DATA) throw IOException("Invalid ADB payload length: $dataLen")
+            return DecodedAdbHeader(cmd, arg0, arg1, dataLen, dataCheck, magic)
+        }
+
+        /**
+         * Classifies the target's `A_CNXN` banner prefix into the shared [DeviceMode] enum.
+         */
         fun classifyBanner(banner: String): DeviceMode {
             val lower = banner.lowercase()
             return when {
-                lower.startsWith("sideload::") || lower.contains("sideload") -> DeviceMode.ADB_SIDELOAD
-                lower.startsWith("recovery::") || lower.contains("recovery") -> DeviceMode.ADB_RECOVERY
+                lower.startsWith("sideload::") || lower.contains(":sideload") -> DeviceMode.ADB_SIDELOAD
+                lower.startsWith("recovery::") || lower.startsWith("rescue::") -> DeviceMode.ADB_RECOVERY
+                lower.startsWith("bootloader::") -> DeviceMode.FASTBOOT
+                lower.startsWith("device::") -> DeviceMode.ADB
+                lower.contains("sideload") -> DeviceMode.ADB_SIDELOAD
+                lower.contains("recovery") -> DeviceMode.ADB_RECOVERY
                 else -> DeviceMode.ADB
             }
         }
 
-        private fun parseModelFromBanner(banner: String): String? {
+        fun parseModelFromBanner(banner: String): String? {
             val match = Regex("ro\\.product\\.model=([^;:\\u0000]+)").find(banner)
             return match?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+        }
+
+        /**
+         * Pure, unit-testable `A_CNXN` + `A_AUTH` state machine:
+         * - Sends `host::\u0000` (no unsupported features).
+         * - Tolerates `sideload::` completing `A_CNXN` with zero `A_AUTH` rounds.
+         * - Sends one `AUTH_SIGNATURE`, then falls back once to `AUTH_RSAPUBLICKEY` surfacing
+         *   `"Approve on device"`. Fails cleanly if the target rejects again after pubkey send.
+         * - Clamps `maxData` to `minOf(HOST_MAX_DATA, max(4096, targetMaxData))`.
+         */
+        fun performHandshakeWithTransport(
+            transport: AdbWireTransport,
+            signToken: (ByteArray) -> ByteArray,
+            getPublicKeyPayload: () -> ByteArray,
+            token: CancellationToken,
+            authTimeoutMs: Long = AUTH_WAIT_TIMEOUT_MS.toLong(),
+            onState: (AdbSessionState) -> Unit = {},
+            onInfo: (String) -> Unit = {},
+            onWarn: (String) -> Unit = {}
+        ): AdbSessionState.Connected {
+            val bannerBytes = "host::\u0000".toByteArray(Charsets.US_ASCII)
+            transport.writePacket(A_CNXN, ADB_VERSION, HOST_MAX_DATA, bannerBytes)
+
+            var signatureSent = false
+            var pubKeySent = false
+            val deadline = System.currentTimeMillis() + authTimeoutMs
+
+            while (System.currentTimeMillis() < deadline) {
+                token.throwIfCancelled("Cancelled during ADB handshake")
+                val timeout = if (pubKeySent) 1_000 else DEFAULT_IO_TIMEOUT_MS
+                val pkt = transport.readPacket(token, timeoutMs = timeout, allowTimeout = pubKeySent) ?: continue
+
+                when (pkt.command) {
+                    A_CNXN -> {
+                        val maxData = minOf(HOST_MAX_DATA, pkt.arg1.coerceAtLeast(4096))
+                        val banner = String(pkt.data, Charsets.UTF_8).trimEnd('\u0000')
+                        val mode = classifyBanner(banner)
+                        return AdbSessionState.Connected(
+                            mode = mode,
+                            banner = banner,
+                            deviceModel = parseModelFromBanner(banner),
+                            maxData = maxData
+                        )
+                    }
+                    A_AUTH -> {
+                        if (pkt.arg0 != AUTH_TOKEN) continue
+                        if (!signatureSent) {
+                            signatureSent = true
+                            val sig = signToken(pkt.data)
+                            onInfo("AUTH_TOKEN received -> sending AUTH_SIGNATURE (${sig.size}B)")
+                            transport.writePacket(A_AUTH, AUTH_SIGNATURE, 0, sig)
+                        } else if (!pubKeySent) {
+                            pubKeySent = true
+                            val pubKey = getPublicKeyPayload()
+                            onWarn("AUTH challenge repeated -> sending RSA-2048 public key; approve on device")
+                            onState(AdbSessionState.AwaitingAuth("Approve on device"))
+                            transport.writePacket(A_AUTH, AUTH_RSAPUBLICKEY, 0, pubKey)
+                        } else {
+                            throw IOException("Device rejected RSA key authorization.")
+                        }
+                    }
+                }
+            }
+            throw IOException(
+                if (pubKeySent) "Timed out waiting for USB debugging approval on device."
+                else "ADB CNXN handshake timed out."
+            )
         }
     }
 
@@ -145,13 +286,9 @@ class AdbProtocol(
     private val nextLocalId = AtomicInteger(1)
 
     @Volatile
-    private var activeConn: UsbDeviceConnection? = null
+    private var activeTransport: AdbWireTransport? = null
     @Volatile
-    private var activeIntf: UsbInterface? = null
-    @Volatile
-    private var epIn: UsbEndpoint? = null
-    @Volatile
-    private var epOut: UsbEndpoint? = null
+    private var connectedMode: DeviceMode? = null
     @Volatile
     private var negotiatedMaxData: Int = MAX_WRTE_CHUNK
 
@@ -159,13 +296,17 @@ class AdbProtocol(
 
     internal fun allocateLocalId(): Int = nextLocalId.getAndIncrement()
     internal fun currentWriteLimit(): Int = writeLimit
+    internal fun currentTransport(): AdbWireTransport? = activeTransport
     internal fun awaitOpenOkayInternal(localId: Int, token: CancellationToken): Int = awaitOpenOkay(localId, token)
     internal fun sendPacketInternal(command: Int, arg0: Int, arg1: Int, payload: ByteArray, len: Int = payload.size) =
-        writePacket(command, arg0, arg1, payload, len)
+        requireTransport().writePacket(command, arg0, arg1, payload, len)
     internal fun readPacketInternal(token: CancellationToken, timeoutMs: Int, allowTimeout: Boolean): AdbPacket? =
-        readPacket(token, timeoutMs, allowTimeout)
+        requireTransport().readPacket(token, timeoutMs, allowTimeout)
     internal fun writeStreamChunkInternal(localId: Int, remoteId: Int, data: ByteArray, length: Int, token: CancellationToken) =
         writeStreamChunk(localId, remoteId, data, length, token)
+
+    private fun requireTransport(): AdbWireTransport =
+        activeTransport ?: throw IOException("ADB USB connection closed.")
 
     /**
      * Opens the ADB interface (0xFF/0x42/0x01), executes CNXN + RSA AUTH handshake,
@@ -200,12 +341,20 @@ class AdbProtocol(
             if (!claimed) {
                 throw IOException("Failed to claim ADB USB interface #${adbIntf.id}.")
             }
-            activeConn = conn
-            activeIntf = adbIntf
-            epIn = inEndpoint
-            epOut = outEndpoint
+            val transport = UsbAdbWireTransport(conn, inEndpoint, outEndpoint)
+            activeTransport = transport
 
-            val connected = performHandshake(token)
+            val connected = performHandshakeWithTransport(
+                transport = transport,
+                signToken = keyManager::signAuthToken,
+                getPublicKeyPayload = keyManager::getAdbPublicKeyPayload,
+                token = token,
+                onState = { _state.value = it },
+                onInfo = { logger.info("ADB", it) },
+                onWarn = { logger.warn("ADB", it) }
+            )
+            negotiatedMaxData = connected.maxData
+            connectedMode = connected.mode
             _state.value = connected
             onModeUpdated(connected.mode, true)
             logger.info("ADB", "Connected (${connected.mode.label}) maxData=${connected.maxData} banner=${connected.banner.take(80)}")
@@ -226,76 +375,29 @@ class AdbProtocol(
     }
 
     private fun closeInternal(conn: UsbDeviceConnection, intf: UsbInterface?) {
-        activeConn = null
-        activeIntf = null
-        epIn = null
-        epOut = null
+        activeTransport = null
+        connectedMode = null
         runCatching { if (intf != null) conn.releaseInterface(intf) }
         runCatching { conn.close() }
         onModeUpdated(DeviceMode.ADB, false)
         _state.value = AdbSessionState.Disconnected
     }
 
-    private fun performHandshake(token: CancellationToken): AdbSessionState.Connected {
-        val bannerBytes = "host::\u0000".toByteArray(Charsets.US_ASCII)
-        writePacket(A_CNXN, ADB_VERSION, HOST_MAX_DATA, bannerBytes)
-
-        var signatureSent = false
-        var pubKeySent = false
-        val deadline = System.currentTimeMillis() + AUTH_WAIT_TIMEOUT_MS
-
-        while (System.currentTimeMillis() < deadline) {
-            token.throwIfCancelled("Cancelled during ADB handshake")
-            val timeout = if (pubKeySent) 1_000 else DEFAULT_IO_TIMEOUT_MS
-            val pkt = readPacket(token, timeoutMs = timeout, allowTimeout = pubKeySent) ?: continue
-
-            when (pkt.command) {
-                A_CNXN -> {
-                    val maxData = pkt.arg1.coerceAtLeast(4096)
-                    negotiatedMaxData = maxData
-                    val banner = String(pkt.data, Charsets.UTF_8).trimEnd('\u0000')
-                    val mode = classifyBanner(banner)
-                    return AdbSessionState.Connected(
-                        mode = mode,
-                        banner = banner,
-                        deviceModel = parseModelFromBanner(banner),
-                        maxData = maxData
-                    )
-                }
-                A_AUTH -> {
-                    if (pkt.arg0 != AUTH_TOKEN) continue
-                    if (!signatureSent) {
-                        signatureSent = true
-                        val sig = keyManager.signAuthToken(pkt.data)
-                        logger.info("ADB", "AUTH_TOKEN received -> sending AUTH_SIGNATURE (256B)")
-                        writePacket(A_AUTH, AUTH_SIGNATURE, 0, sig)
-                    } else if (!pubKeySent) {
-                        pubKeySent = true
-                        val pubKey = keyManager.getAdbPublicKeyPayload()
-                        logger.warn("ADB", "AUTH challenge repeated -> sending RSA-2048 public key; awaiting device approval")
-                        _state.value = AdbSessionState.AwaitingAuth()
-                        writePacket(A_AUTH, AUTH_RSAPUBLICKEY, 0, pubKey)
-                    }
-                }
-            }
-        }
-        throw IOException(
-            if (pubKeySent) "Timed out waiting for USB debugging authorization on target device."
-            else "ADB CNXN handshake timed out."
-        )
-    }
-
     /**
      * Runs `shell:<command>` and streams output lines cleanly with Stop/Cancel support.
+     * Blocked cleanly in `ADB_SIDELOAD` mode where `adbd` does not expose a shell service.
      */
     fun shell(
         command: String,
         token: CancellationToken,
         onLine: (String) -> Unit = {}
     ): String {
+        if (connectedMode == DeviceMode.ADB_SIDELOAD) {
+            throw IOException("Unavailable in Sideload")
+        }
         val localId = nextLocalId.getAndIncrement()
         val service = "shell:$command\u0000".toByteArray(Charsets.UTF_8)
-        writePacket(A_OPEN, localId, 0, service)
+        sendPacketInternal(A_OPEN, localId, 0, service)
 
         var remoteId = awaitOpenOkay(localId, token)
         val out = ByteArrayOutputStream()
@@ -304,12 +406,12 @@ class AdbProtocol(
         try {
             while (true) {
                 token.throwIfCancelled("Shell command cancelled")
-                val pkt = readPacket(token, timeoutMs = 1_500, allowTimeout = true) ?: continue
+                val pkt = readPacketInternal(token, timeoutMs = 1_500, allowTimeout = true) ?: continue
                 if (pkt.arg1 != localId && pkt.command != A_CLSE) continue
                 when (pkt.command) {
                     A_WRTE -> {
                         if (remoteId == 0) remoteId = pkt.arg0
-                        writePacket(A_OKAY, localId, remoteId, ByteArray(0))
+                        sendPacketInternal(A_OKAY, localId, remoteId, ByteArray(0))
                         out.write(pkt.data)
                         val chunk = String(pkt.data, Charsets.UTF_8)
                         for (ch in chunk) {
@@ -323,7 +425,7 @@ class AdbProtocol(
                     }
                     A_CLSE -> {
                         if (pkt.arg1 == localId || pkt.arg0 == remoteId) {
-                            if (remoteId != 0) runCatching { writePacket(A_CLSE, localId, remoteId, ByteArray(0)) }
+                            if (remoteId != 0) runCatching { sendPacketInternal(A_CLSE, localId, remoteId, ByteArray(0)) }
                             break
                         }
                     }
@@ -342,7 +444,21 @@ class AdbProtocol(
         val localId = nextLocalId.getAndIncrement()
         val clean = target.trim()
         val service = "reboot:$clean\u0000".toByteArray(Charsets.UTF_8)
-        writePacket(A_OPEN, localId, 0, service)
+        sendPacketInternal(A_OPEN, localId, 0, service)
+        runCatching { awaitOpenOkay(localId, token) }
+    }
+
+    /**
+     * Powers off the device via `shell:reboot -p` (supported in `ADB` and `ADB_RECOVERY`,
+     * unavailable in `ADB_SIDELOAD`).
+     */
+    fun powerOff(token: CancellationToken) {
+        if (connectedMode == DeviceMode.ADB_SIDELOAD) {
+            throw IOException("Not in Sideload")
+        }
+        val localId = nextLocalId.getAndIncrement()
+        val service = "shell:reboot -p\u0000".toByteArray(Charsets.UTF_8)
+        sendPacketInternal(A_OPEN, localId, 0, service)
         runCatching { awaitOpenOkay(localId, token) }
     }
 
@@ -350,7 +466,7 @@ class AdbProtocol(
         val deadline = System.currentTimeMillis() + 10_000L
         while (System.currentTimeMillis() < deadline) {
             token.throwIfCancelled("Cancelled waiting for ADB stream")
-            val pkt = readPacket(token, timeoutMs = 2_000, allowTimeout = true) ?: continue
+            val pkt = readPacketInternal(token, timeoutMs = 2_000, allowTimeout = true) ?: continue
             if (pkt.arg1 != localId) continue
             when (pkt.command) {
                 A_OKAY -> return pkt.arg0
@@ -361,105 +477,8 @@ class AdbProtocol(
     }
 
     private fun writeStreamChunk(localId: Int, remoteId: Int, data: ByteArray, length: Int, token: CancellationToken) {
-        var pos = 0
-        while (pos < length) {
-            token.throwIfCancelled("ADB write cancelled")
-            val chunkLen = minOf(writeLimit, length - pos)
-            val slice = if (pos == 0 && chunkLen == data.size) data else data.copyOfRange(pos, pos + chunkLen)
-            writePacket(A_WRTE, localId, remoteId, slice, chunkLen)
-            // Respect OKAY flow control
-            val deadline = System.currentTimeMillis() + 10_000L
-            var gotOkay = false
-            while (!gotOkay && System.currentTimeMillis() < deadline) {
-                token.throwIfCancelled("ADB flow control cancelled")
-                val pkt = readPacket(token, timeoutMs = 2_000, allowTimeout = true) ?: continue
-                if (pkt.arg1 == localId && pkt.command == A_OKAY) gotOkay = true
-                if (pkt.arg1 == localId && pkt.command == A_CLSE) throw IOException("ADB stream closed during transfer.")
-            }
-            if (!gotOkay) throw IOException("Timed out waiting for ADB OKAY flow-control ack.")
-            pos += chunkLen
-        }
-    }
-
-    private fun writePacket(command: Int, arg0: Int, arg1: Int, payload: ByteArray, len: Int = payload.size) {
-        val conn = activeConn ?: throw IOException("ADB USB connection closed.")
-        val out = epOut ?: throw IOException("ADB OUT endpoint unavailable.")
-        val header = encodeHeader(command, arg0, arg1, payload, len)
-        bulkWriteAll(conn, out, header, HEADER_BYTES)
-        if (len > 0) bulkWriteAll(conn, out, payload, len)
-    }
-
-    private fun bulkWriteAll(conn: UsbDeviceConnection, ep: UsbEndpoint, data: ByteArray, len: Int) {
-        var offset = 0
-        while (offset < len) {
-            val want = minOf(16384, len - offset)
-            val buf = if (offset == 0 && want == data.size) data else data.copyOfRange(offset, offset + want)
-            val wrote = conn.bulkTransfer(ep, buf, want, DEFAULT_IO_TIMEOUT_MS)
-            if (wrote <= 0) throw IOException("ADB USB bulk write failed ($wrote).")
-            offset += wrote
-        }
-        // Send zero-length packet (ZLP) when exact multiple of endpoint maxPacketSize
-        if (len > 0 && ep.maxPacketSize > 0 && len % ep.maxPacketSize == 0) {
-            conn.bulkTransfer(ep, ByteArray(0), 0, DEFAULT_IO_TIMEOUT_MS)
-        }
-    }
-
-    private fun readPacket(
-        token: CancellationToken,
-        timeoutMs: Int,
-        allowTimeout: Boolean
-    ): AdbPacket? {
-        val conn = activeConn ?: throw IOException("ADB USB connection closed.")
-        val inEp = epIn ?: throw IOException("ADB IN endpoint unavailable.")
-        val hdr = ByteArray(HEADER_BYTES)
-        val gotHdr = bulkReadExact(conn, inEp, hdr, HEADER_BYTES, timeoutMs, allowTimeout, token) ?: return null
-        if (!gotHdr) return null
-
-        val bb = ByteBuffer.wrap(hdr).order(ByteOrder.LITTLE_ENDIAN)
-        val cmd = bb.int
-        val arg0 = bb.int
-        val arg1 = bb.int
-        val dataLen = bb.int
-        val dataCheck = bb.int
-        val magic = bb.int
-        if (magic != (cmd xor -1)) throw IOException("ADB header magic mismatch.")
-        if (dataLen < 0 || dataLen > HOST_MAX_DATA) throw IOException("Invalid ADB payload length: $dataLen")
-
-        val data = ByteArray(dataLen)
-        if (dataLen > 0) {
-            bulkReadExact(conn, inEp, data, dataLen, DEFAULT_IO_TIMEOUT_MS, allowTimeout = false, token = token)
-            if (checksumUnsigned(data) != dataCheck) {
-                throw IOException("ADB payload checksum mismatch.")
-            }
-        }
-        return AdbPacket(cmd, arg0, arg1, data)
-    }
-
-    private fun bulkReadExact(
-        conn: UsbDeviceConnection,
-        ep: UsbEndpoint,
-        dst: ByteArray,
-        len: Int,
-        timeoutMs: Int,
-        allowTimeout: Boolean,
-        token: CancellationToken
-    ): Boolean? {
-        var offset = 0
-        val tmp = ByteArray(minOf(len, 16384))
-        while (offset < len) {
-            token.throwIfCancelled("ADB read cancelled")
-            val want = minOf(tmp.size, len - offset)
-            val n = conn.bulkTransfer(ep, tmp, want, timeoutMs)
-            if (n < 0) {
-                if (offset == 0 && allowTimeout) return null
-                throw IOException("ADB USB bulk read timeout/error ($n).")
-            }
-            if (n > 0) {
-                System.arraycopy(tmp, 0, dst, offset, n)
-                offset += n
-            }
-        }
-        return true
+        val transport = requireTransport()
+        writeStreamChunkWithTransport(transport, localId, remoteId, data, length, writeLimit, token)
     }
 
     private fun findAdbInterface(device: UsbDevice): UsbInterface? {
@@ -481,5 +500,104 @@ class AdbProtocol(
             }
         }
         return inEp to outEp
+    }
+
+    private class UsbAdbWireTransport(
+        private val conn: UsbDeviceConnection,
+        private val epIn: UsbEndpoint,
+        private val epOut: UsbEndpoint
+    ) : AdbWireTransport {
+        override fun writePacket(command: Int, arg0: Int, arg1: Int, payload: ByteArray, len: Int) {
+            val header = encodeHeader(command, arg0, arg1, payload, len)
+            bulkWriteAll(epOut, header, HEADER_BYTES)
+            if (len > 0) bulkWriteAll(epOut, payload, len)
+        }
+
+        override fun readPacket(token: CancellationToken, timeoutMs: Int, allowTimeout: Boolean): AdbPacket? {
+            val hdr = ByteArray(HEADER_BYTES)
+            val gotHdr = bulkReadExact(epIn, hdr, HEADER_BYTES, timeoutMs, allowTimeout, token) ?: return null
+            if (!gotHdr) return null
+
+            val decoded = decodeHeader(hdr)
+            val data = ByteArray(decoded.dataLength)
+            if (decoded.dataLength > 0) {
+                bulkReadExact(epIn, data, decoded.dataLength, DEFAULT_IO_TIMEOUT_MS, allowTimeout = false, token = token)
+                if (checksumUnsigned(data) != decoded.dataChecksum) {
+                    throw IOException("ADB payload checksum mismatch.")
+                }
+            }
+            return AdbPacket(decoded.command, decoded.arg0, decoded.arg1, data)
+        }
+
+        private fun bulkWriteAll(ep: UsbEndpoint, data: ByteArray, len: Int) {
+            var offset = 0
+            while (offset < len) {
+                val want = minOf(16384, len - offset)
+                val buf = if (offset == 0 && want == data.size) data else data.copyOfRange(offset, offset + want)
+                val wrote = conn.bulkTransfer(ep, buf, want, DEFAULT_IO_TIMEOUT_MS)
+                if (wrote <= 0) throw IOException("ADB USB bulk write failed ($wrote).")
+                offset += wrote
+            }
+            if (len > 0 && ep.maxPacketSize > 0 && len % ep.maxPacketSize == 0) {
+                conn.bulkTransfer(ep, ByteArray(0), 0, DEFAULT_IO_TIMEOUT_MS)
+            }
+        }
+
+        private fun bulkReadExact(
+            ep: UsbEndpoint,
+            dst: ByteArray,
+            len: Int,
+            timeoutMs: Int,
+            allowTimeout: Boolean,
+            token: CancellationToken
+        ): Boolean? {
+            var offset = 0
+            val tmp = ByteArray(minOf(len, 16384))
+            while (offset < len) {
+                token.throwIfCancelled("ADB read cancelled")
+                val want = minOf(tmp.size, len - offset)
+                val n = conn.bulkTransfer(ep, tmp, want, timeoutMs)
+                if (n < 0) {
+                    if (offset == 0 && allowTimeout) return null
+                    throw IOException("ADB USB bulk read timeout/error ($n).")
+                }
+                if (n > 0) {
+                    System.arraycopy(tmp, 0, dst, offset, n)
+                    offset += n
+                }
+            }
+            return true
+        }
+    }
+}
+
+internal fun writeStreamChunkWithTransport(
+    transport: AdbWireTransport,
+    localId: Int,
+    remoteId: Int,
+    data: ByteArray,
+    length: Int,
+    maxChunk: Int,
+    token: CancellationToken
+) {
+    val limit = maxChunk.coerceIn(4096, AdbProtocol.MAX_WRTE_CHUNK)
+    var pos = 0
+    while (pos < length) {
+        token.throwIfCancelled("ADB write cancelled")
+        val chunkLen = minOf(limit, length - pos)
+        val slice = if (pos == 0 && chunkLen == data.size) data else data.copyOfRange(pos, pos + chunkLen)
+        transport.writePacket(AdbProtocol.A_WRTE, localId, remoteId, slice, chunkLen)
+        val deadline = System.currentTimeMillis() + 10_000L
+        var gotOkay = false
+        while (!gotOkay && System.currentTimeMillis() < deadline) {
+            token.throwIfCancelled("ADB flow control cancelled")
+            val pkt = transport.readPacket(token, timeoutMs = 2_000, allowTimeout = true) ?: continue
+            if (pkt.arg1 == localId && pkt.command == AdbProtocol.A_OKAY) gotOkay = true
+            if (pkt.arg1 == localId && pkt.command == AdbProtocol.A_CLSE) {
+                throw IOException("ADB stream closed during transfer.")
+            }
+        }
+        if (!gotOkay) throw IOException("Timed out waiting for ADB OKAY flow-control ack.")
+        pos += chunkLen
     }
 }

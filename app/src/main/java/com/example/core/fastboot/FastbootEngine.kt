@@ -201,7 +201,7 @@ class FastbootEngine(
         when (val all = executeCommand("getvar:all", timeoutMs = 8_000, token = token)) {
             is FbResult.Ok -> {
                 for (line in all.value.second) {
-                    val idx = line.indexOf(':')
+                    val idx = line.lastIndexOf(':')
                     if (idx > 0) {
                         val k = line.substring(0, idx).trim()
                         val v = line.substring(idx + 1).trim()
