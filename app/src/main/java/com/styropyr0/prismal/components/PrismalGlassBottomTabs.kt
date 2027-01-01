@@ -22,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import com.styropyr0.prismal.internal.rememberPrismalHaptics
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -171,7 +172,9 @@ fun PrismalGlassBottomTabs(
 
         val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
         val animationScope = rememberCoroutineScope()
-        var currentIndex by remember(selectedTabIndex) {
+        // One state for the whole lifetime: re-creating it per tap left the droplet watching a stale copy.
+        val latestSelected by rememberUpdatedState(selectedTabIndex)
+        var currentIndex by remember {
             mutableIntStateOf(selectedTabIndex())
         }
         var dragHighlightIndex by remember { mutableStateOf<Int?>(null) }
@@ -219,8 +222,8 @@ fun PrismalGlassBottomTabs(
                 .drop(1)
                 .collect { haptics.tick() }
         }
-        LaunchedEffect(selectedTabIndex) {
-            snapshotFlow { selectedTabIndex() }
+        LaunchedEffect(Unit) {
+            snapshotFlow { latestSelected() }
                 .collectLatest { index ->
                     currentIndex = index
                     dragHighlightIndex = null

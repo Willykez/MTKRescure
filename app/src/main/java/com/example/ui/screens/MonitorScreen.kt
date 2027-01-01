@@ -342,8 +342,7 @@ fun MonitorScreen(
         item {
             TelemetryCard(
                 title = "Device Info",
-                borderColor = sem.cardBorder
-            ) {
+                borderColor = sem.cardBorder, spacing = 10.dp) {
                 val shortSpeed = when {
                     !isAttached -> "—"
                     snapshot.speedLabel.contains("480") -> "480 Mbps"
@@ -434,8 +433,7 @@ fun MonitorScreen(
             val cfg = telemetry.targetConfig
             TelemetryCard(
                 title = "Security Status",
-                borderColor = sem.cardBorder
-            ) {
+                borderColor = sem.cardBorder, spacing = 10.dp) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -578,8 +576,7 @@ fun MonitorScreen(
             item {
                 TelemetryCard(
                     title = "USB Interface & Profile",
-                    borderColor = sem.cardBorder
-                ) {
+                    borderColor = sem.cardBorder, spacing = 10.dp) {
                     HardwareTableRow(
                         "Data Interface",
                         snapshot.interfaceId?.let {

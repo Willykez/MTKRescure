@@ -97,7 +97,7 @@ fun RootPatchCard(
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // Offline Catalog selector
-        TelemetryCard(title = "Offline Root Reference (No Downloads)", borderColor = sem.cardBorder) {
+        TelemetryCard(title = "Offline Root Reference (No Downloads)", borderColor = sem.cardBorder, spacing = 10.dp) {
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -128,7 +128,7 @@ fun RootPatchCard(
         }
 
         // Step 1: Stock Source Image
-        TelemetryCard(title = "1. Stock Source Image", borderColor = sem.cardBorder) {
+        TelemetryCard(title = "1. Stock Source Image", borderColor = sem.cardBorder, spacing = 10.dp) {
             OutlinedButton(
                 onClick = onPickStockImage,
                 enabled = !isBusy,
@@ -151,7 +151,7 @@ fun RootPatchCard(
         }
 
         // Step 2: Transfer / Patch Externally
-        TelemetryCard(title = "2. Patch Externally", borderColor = sem.cardBorder) {
+        TelemetryCard(title = "2. Patch Externally", borderColor = sem.cardBorder, spacing = 10.dp) {
             Text(
                 text = "Copy stock image to the phone running ${solution.displayName}, patch it using the official manager app, then select the *_patched*.img below.",
                 style = MaterialTheme.typography.bodySmall,
@@ -182,7 +182,7 @@ fun RootPatchCard(
         }
 
         // Step 3: Verify Patched Output
-        TelemetryCard(title = "3. Verify Patched Output", borderColor = sem.cardBorder) {
+        TelemetryCard(title = "3. Verify Patched Output", borderColor = sem.cardBorder, spacing = 10.dp) {
             OutlinedButton(
                 onClick = onPickPatchedImage,
                 enabled = !isBusy,
@@ -228,7 +228,7 @@ fun RootPatchCard(
         }
 
         // Step 4: Test Boot or Flash Safely
-        TelemetryCard(title = "4. Test Boot or Flash Safely", borderColor = sem.cardBorder) {
+        TelemetryCard(title = "4. Test Boot or Flash Safely", borderColor = sem.cardBorder, spacing = 10.dp) {
             val bootGate = OpGate.evaluate(OpAction.BOOT_IMAGE, deviceMode, isBusy, hasRequiredFile = patchedImage != null)
             val flashGate = OpGate.evaluate(
                 OpAction.FLASH_SINGLE_PARTITION,

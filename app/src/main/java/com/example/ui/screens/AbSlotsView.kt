@@ -159,8 +159,7 @@ fun AbSlotsView(
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                 )
                             }
-                        }
-                    ) {
+                        }, spacing = 10.dp) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Surface(
                                 shape = RoundedCornerShape(8.dp),

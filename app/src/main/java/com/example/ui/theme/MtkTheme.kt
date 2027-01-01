@@ -473,7 +473,9 @@ fun MtkRescueTheme(
 
     CompositionLocalProvider(
         LocalTelemetryColors provides semantics,
-        LocalAppearanceTokens provides runtimeTokens
+        LocalAppearanceTokens provides runtimeTokens,
+        androidx.compose.ui.platform.LocalHapticFeedback provides rememberMtkHaptics(runtimeTokens.state.hapticsEnabled),
+        com.styropyr0.prismal.interactive.LocalPrismalHapticFeedback provides runtimeTokens.state.hapticsEnabled
     ) {
         MaterialTheme(
             colorScheme = baseScheme,

@@ -26,7 +26,7 @@ private fun isIosSkin() = LocalAppearanceTokens.current.state.visualSkin == Visu
 /** Keeps the caller's border colour (it often carries status) and lights its top-left edge. */
 private fun lit(border: BorderStroke, strength: Float): BorderStroke {
     val c = (border.brush as? SolidColor)?.value ?: return border
-    val highlight = lerp(c, Color.White, strength).copy(alpha = (c.alpha * 1.3f).coerceAtMost(1f))
+    val highlight = lerp(c, Color.White, strength).copy(alpha = c.alpha.coerceAtMost(1f))
     return BorderStroke(border.width, Brush.linearGradient(listOf(highlight, c.copy(alpha = c.alpha * 0.6f), c)))
 }
 
@@ -50,7 +50,7 @@ fun GlassSurface(
         contentColor = contentColor,
         tonalElevation = tonalElevation,
         shadowElevation = if (ios) 0.dp else shadowElevation,
-        border = border?.let { lit(it, if (ios) 0.6f else 0.3f) },
+        border = border?.let { lit(it, if (ios) 0.22f else 0.12f) },
         content = content
     )
 }

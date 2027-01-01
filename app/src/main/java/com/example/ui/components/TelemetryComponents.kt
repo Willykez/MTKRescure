@@ -99,6 +99,7 @@ fun TelemetryCard(
     accentColor: Color = MaterialTheme.colorScheme.primary,
     borderColor: Color = MaterialTheme.colorScheme.outlineVariant,
     trailing: (@Composable () -> Unit)? = null,
+    spacing: androidx.compose.ui.unit.Dp = 0.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
     MtkSurfaceCard(
@@ -108,7 +109,12 @@ fun TelemetryCard(
         accentColor = accentColor,
         borderColor = borderColor,
         trailing = trailing,
-        content = content
+        content = {
+            androidx.compose.foundation.layout.Column(
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(spacing),
+                content = content
+            )
+        }
     )
 }
 

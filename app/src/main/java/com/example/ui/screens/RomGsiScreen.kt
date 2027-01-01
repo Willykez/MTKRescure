@@ -248,7 +248,7 @@ fun RomGsiScreen(
                 0 -> {
                     // STEP 1: Select GSI & Inspect
                     item {
-                        TelemetryCard(title = "1. Select GSI & Inspect", borderColor = sem.cardBorder) {
+                        TelemetryCard(title = "1. Select GSI & Inspect", borderColor = sem.cardBorder, spacing = 10.dp) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -410,7 +410,7 @@ fun RomGsiScreen(
 
                     // STEP 2: Target & Device Pre-Flight
                     item {
-                        TelemetryCard(title = "2. Target & Device Pre-Flight", borderColor = sem.cardBorder) {
+                        TelemetryCard(title = "2. Target & Device Pre-Flight", borderColor = sem.cardBorder, spacing = 10.dp) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -420,12 +420,12 @@ fun RomGsiScreen(
                                 listOf("a", "b").forEach { s ->
                                     val selected = state.targetSlot.equals(s, true)
                                     Surface(
-                                        shape = RoundedCornerShape(8.dp),
+                                        shape = RoundedCornerShape(12.dp),
                                         color = if (selected) sem.blueContainer else MaterialTheme.colorScheme.surfaceContainerLowest,
                                         border = BorderStroke(1.dp, if (selected) sem.blue else sem.cardBorder),
                                         modifier = Modifier
                                             .height(48.dp)
-                                            .clip(RoundedCornerShape(8.dp))
+                                            .clip(RoundedCornerShape(12.dp))
                                             .clickable { onTargetSlotChange(s) }
                                             .testTag("gsi_slot_$s")
                                     ) {
@@ -445,6 +445,7 @@ fun RomGsiScreen(
                                 OutlinedButton(
                                     onClick = onRunPreflight,
                                     enabled = !isRunning && !state.preflightRunning,
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .height(48.dp)
                                         .testTag("run_gsi_preflight_button")
@@ -508,7 +509,7 @@ fun RomGsiScreen(
 
                     // STEP 3: Optional vbmeta & AVB Setup
                     item {
-                        TelemetryCard(title = "3. Optional vbmeta & AVB Setup", borderColor = sem.cardBorder) {
+                        TelemetryCard(title = "3. Optional vbmeta & AVB Setup", borderColor = sem.cardBorder, spacing = 10.dp) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -580,7 +581,7 @@ fun RomGsiScreen(
                     // STEP 4: Dynamic Partition Plan (auto-expanded when resize needed)
                     item {
                         val showBody = state.preflight.needsLogicalResize || state.logicalActions.isNotEmpty() || expandLogicalStep
-                        TelemetryCard(title = "4. Dynamic Partition Plan (fastbootd)", borderColor = sem.cardBorder) {
+                        TelemetryCard(title = "4. Dynamic Partition Plan (fastbootd)", borderColor = sem.cardBorder, spacing = 10.dp) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -689,7 +690,7 @@ fun RomGsiScreen(
                             hasRequiredFile = state.gsiFile != null &&
                                 state.gsiVariant?.compressedFormat?.supportedInApp != false
                         )
-                        TelemetryCard(title = "5. Review Install Plan & Execute", borderColor = sem.blue.copy(alpha = 0.5f)) {
+                        TelemetryCard(title = "5. Review Install Plan & Execute", borderColor = sem.blue.copy(alpha = 0.5f), spacing = 10.dp) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -744,7 +745,7 @@ fun RomGsiScreen(
                 1 -> {
                     // ROM FOLDER SUB-TAB
                     item {
-                        TelemetryCard(title = "Extracted Fastboot ROM Folder", borderColor = sem.cardBorder) {
+                        TelemetryCard(title = "Extracted Fastboot ROM Folder", borderColor = sem.cardBorder, spacing = 10.dp) {
                             Button(
                                 onClick = onPickRomFolder,
                                 enabled = !isRunning && !state.romFolderLoading,
@@ -882,7 +883,7 @@ fun RomGsiScreen(
                 2 -> {
                     // ZIP INSPECTOR SUB-TAB
                     item {
-                        TelemetryCard(title = "Streaming ROM ZIP Inspector", borderColor = sem.cardBorder) {
+                        TelemetryCard(title = "Streaming ROM ZIP Inspector", borderColor = sem.cardBorder, spacing = 10.dp) {
                             Text(
                                 text = "Streams headers only (never unpacks GBs into RAM). Detects payload.bin CrAU version, metadata codename mismatches, and provides an honest Recovery checklist.",
                                 style = MaterialTheme.typography.bodySmall,
@@ -1099,7 +1100,7 @@ private fun SlotSafetyBackupCard(
     onExportDeviceVars: () -> Unit
 ) {
     val sem = LocalTelemetryColors.current
-    TelemetryCard(title = "Slot Safety & Backup Checklist", borderColor = sem.cardBorder) {
+    TelemetryCard(title = "Slot Safety & Backup Checklist", borderColor = sem.cardBorder, spacing = 10.dp) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,

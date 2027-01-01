@@ -49,7 +49,7 @@ enum class HandshakeTimeoutOption(val label: String, val timeoutMs: Long) {
 
 @Immutable
 data class AppAppearanceState(
-    val themeMode: ThemeMode = ThemeMode.DARK,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val useDynamicColor: Boolean = false,
     val accentPreset: AccentPreset = AccentPreset.TELEMETRY_BLUE,
     val visualSkin: VisualSkin = VisualSkin.ONE_UI_LIQUID,
@@ -69,7 +69,7 @@ class AppPreferences(context: Context) {
     private fun load(): AppAppearanceState {
         // Legacy keys (nav_bar_style, corner_scale, layout_density) are intentionally ignored.
         return AppAppearanceState(
-            themeMode = enumOrDefault(prefs.getString(KEY_THEME_MODE, null), ThemeMode.DARK),
+            themeMode = enumOrDefault(prefs.getString(KEY_THEME_MODE, null), ThemeMode.SYSTEM),
             useDynamicColor = prefs.getBoolean(KEY_DYNAMIC_COLOR, false),
             accentPreset = enumOrDefault(prefs.getString(KEY_ACCENT_PRESET, null), AccentPreset.TELEMETRY_BLUE),
             visualSkin = migrateSkin(prefs.getString(KEY_VISUAL_SKIN, null)),

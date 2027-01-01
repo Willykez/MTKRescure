@@ -169,7 +169,7 @@ fun SettingsScreen(
         ) {
             // Sticky Header
             Surface(
-                color = sem.bottomBarBg.copy(alpha = if (appearance.visualSkin == VisualSkin.IOS_LIQUID_GLASS) 0.72f else 0.94f),
+                color = androidx.compose.ui.graphics.Color.Transparent,
                 tonalElevation = 0.dp
             ) {
                 Column {
@@ -214,7 +214,6 @@ fun SettingsScreen(
                             Text("Done", fontWeight = FontWeight.SemiBold)
                         }
                     }
-                    HorizontalDivider(thickness = 1.dp, color = sem.bottomBarDivider)
                 }
             }
 
@@ -678,64 +677,6 @@ fun SettingsScreen(
                     }
                 }
 
-                // === MEDIATEK CHIP PROFILES (chip_profiles.json) ===
-                MtkSurfaceCard(borderColor = sem.cardBorder) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "MediaTek Chip Profiles (JSON)",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = sem.textPrimary
-                        )
-                        Text(
-                            text = "$chipProfilesBuiltInCount built-in (0x0707) • $chipProfilesCustomCount custom imported. " +
-                                "Import chip_profiles.json entries (e.g. from mtkclient brom_config.py) for any MediaTek SoC. " +
-                                "Unknown SoCs read DA addresses strictly from the DA header.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = sem.textSecondary
-                        )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    tick()
-                                    onImportChipProfiles()
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.weight(1f).height(48.dp).testTag("settings_import_chip_profiles")
-                            ) {
-                                Text("Import JSON", fontWeight = FontWeight.SemiBold, maxLines = 1)
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    tick()
-                                    onExportChipProfiles()
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.weight(1f).height(48.dp).testTag("settings_export_chip_profiles")
-                            ) {
-                                Text("Export JSON", fontWeight = FontWeight.SemiBold, maxLines = 1)
-                            }
-                        }
-                        if (chipProfilesCustomCount > 0) {
-                            OutlinedButton(
-                                onClick = {
-                                    tick()
-                                    showClearProfilesConfirm = true
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, sem.warning.copy(alpha = 0.5f)),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = sem.warning),
-                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("settings_clear_chip_profiles")
-                            ) {
-                                Text("Clear Custom Profiles ($chipProfilesCustomCount)", fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-                }
-
                 // === PROTOCOL & REFERENCE MAPS (JSON) ===
                 com.example.ui.components.ProtocolMapsSettingsCard(
                     legacyDaStatus = legacyDaStatus,
@@ -751,7 +692,12 @@ fun SettingsScreen(
                     onImportSlaKeyring = onImportSlaKeyring,
                     onClearSlaKeyring = onClearSlaKeyring,
                     onPickPreloaderFolder = onPickPreloaderFolder,
-                    onClearPreloaderIndex = onClearPreloaderIndex
+                    onClearPreloaderIndex = onClearPreloaderIndex,
+            chipBuiltInCount = chipProfilesBuiltInCount,
+            chipCustomCount = chipProfilesCustomCount,
+            onImportChipProfiles = { tick(); onImportChipProfiles() },
+            onExportChipProfiles = { tick(); onExportChipProfiles() },
+            onClearChipProfiles = { tick(); showClearProfilesConfirm = true }
                 )
 
                 // === SETUP & DEVICE READINESS ===
